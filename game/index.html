@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WORDLINK — the compound chain game</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="app">
+
+  <!-- ============ HOME: title, how to play, level select ============ -->
+  <section id="screen-home" class="screen">
+    <header class="masthead">
+      <h1 class="logo">WORD<span class="logo-link">LINK</span></h1>
+      <p class="tagline">the compound chain game</p>
+    </header>
+
+    <div class="panel howto">
+      <h2>How to play</h2>
+      <p class="howto-lead">Find the missing <strong>link word</strong> that completes
+      <em>both</em> compound words:</p>
+      <div class="example" aria-label="Example: SUN plus FLOWER plus POT">
+        <span class="word-chip">SUN</span>
+        <span class="chain-glyph">&#128279;</span>
+        <span class="word-chip link-chip">FLOWER</span>
+        <span class="chain-glyph">&#128279;</span>
+        <span class="word-chip">POT</span>
+      </div>
+      <p class="example-result"><strong>SUNFLOWER</strong> &#10003; &nbsp;&middot;&nbsp; <strong>FLOWERPOT</strong> &#10003;</p>
+      <ul class="rules">
+        <li><strong>Chain it:</strong> every solved link starts the next puzzle &mdash; finish the whole chain to clear the level.</li>
+        <li><strong>Three hearts:</strong> a wrong word costs a heart, and the game tells you which side failed.</li>
+        <li><strong>Beat the clock:</strong> faster links and first-try streaks earn bonus points. Stuck? A hint reveals a letter for 30 points.</li>
+      </ul>
+      <p class="controls"><kbd>Type</kbd> the link &middot; <kbd>Enter</kbd> submit &middot; <kbd>?</kbd> hint &middot; <kbd>Esc</kbd> menu &middot; click the tiles to type</p>
+    </div>
+
+    <div class="mode-row">
+      <button id="btn-daily" class="mode-card daily">
+        <span class="mode-title">&#128197; Daily Chain</span>
+        <span class="mode-sub" id="daily-sub">8 links &middot; same for everyone today</span>
+      </button>
+      <button id="btn-endless" class="mode-card endless">
+        <span class="mode-title">&#8734; Endless Chain</span>
+        <span class="mode-sub">How far can your chain grow?</span>
+      </button>
+    </div>
+
+    <h2 class="levels-heading">Levels</h2>
+    <div id="level-grid" class="level-grid"></div>
+  </section>
+
+  <!-- ============ GAME ============ -->
+  <section id="screen-game" class="screen hidden">
+    <div class="hud">
+      <div class="hud-left">
+        <span id="hud-level" class="hud-level">Level</span>
+        <span id="hud-progress" class="hud-progress">Link 1 of 5</span>
+      </div>
+      <div class="hud-mid">
+        <span id="hud-hearts" class="hud-hearts" aria-label="hearts"></span>
+        <span id="hud-streak" class="hud-streak"></span>
+      </div>
+      <div class="hud-right">
+        <span class="hud-score-label">SCORE</span>
+        <span id="hud-score" class="hud-score">0</span>
+      </div>
+    </div>
+
+    <div class="timer-track"><div id="timer-bar" class="timer-bar"></div></div>
+    <div id="chain-dots" class="chain-dots" aria-hidden="true"></div>
+
+    <div id="board" class="board">
+      <div id="word-left" class="word-tiles"></div>
+      <span class="chain-glyph big">&#128279;</span>
+      <div id="word-link" class="word-tiles link-tiles"></div>
+      <span class="chain-glyph big">&#128279;</span>
+      <div id="word-right" class="word-tiles"></div>
+    </div>
+
+    <p id="prompt" class="prompt-line"></p>
+    <div id="feedback" class="feedback" role="status"></div>
+
+    <div class="controls-row">
+      <button id="btn-hint" class="btn hint-btn">&#128161; Hint <span class="btn-cost">&minus;30</span></button>
+      <button id="btn-submit" class="btn submit-btn">Link it &#9166;</button>
+      <button id="btn-quit" class="btn ghost-btn">Menu</button>
+    </div>
+
+    <div id="chain-chips" class="chain-chips" aria-label="chain so far"></div>
+    <p class="controls game-controls"><kbd>Type</kbd> the link &middot; <kbd>Enter</kbd> submit &middot; <kbd>?</kbd> hint &middot; <kbd>Esc</kbd> menu</p>
+
+    <input id="kbd" class="kbd-capture" type="text" autocomplete="off"
+           autocapitalize="characters" spellcheck="false" aria-label="type the link word">
+  </section>
+
+  <!-- ============ RESULT ============ -->
+  <section id="screen-result" class="screen hidden">
+    <h2 id="result-title" class="result-title">Chain complete!</h2>
+    <div id="result-stars" class="result-stars"></div>
+    <div class="panel result-panel">
+      <div class="score-row"><span>Final score</span><strong id="result-score">0</strong></div>
+      <div class="score-row"><span>Links solved</span><strong id="result-links">0</strong></div>
+      <div class="score-row"><span>Best streak</span><strong id="result-streak">0</strong></div>
+      <div class="score-row"><span>Hints used</span><strong id="result-hints">0</strong></div>
+    </div>
+    <h3 class="recap-heading">Your chain</h3>
+    <ol id="result-recap" class="result-recap"></ol>
+    <div class="controls-row">
+      <button id="btn-next" class="btn submit-btn">Next level &#9654;</button>
+      <button id="btn-replay" class="btn hint-btn">&#8635; Replay</button>
+      <button id="btn-menu" class="btn ghost-btn">Menu</button>
+    </div>
+  </section>
+
+  <div id="selftest-results" class="hidden"></div>
+</main>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>
