@@ -1,298 +1,378 @@
-// WORDLINK engine: pure game logic with no DOM access, so the same code
-// runs in the browser and in the Node self-test.
+// engine.js — SPARKSPELL's rules, with no DOM in sight.
 //
-// A puzzle shows LEFT ___ RIGHT. The player types the link word B where
-// LEFT+B and B+RIGHT are both compound words. Solving walks the chain:
-// RIGHT becomes the next LEFT. Wrong guesses cost a heart and report
-// exactly which side failed; hints reveal letters of a valid link.
+// The engine owns the whole game state: the 6x6 board, the player's
+// selected path, score, combo streak, the countdown, sparks and fuses.
+// It never touches the page; render.js paints what the engine reports,
+// and input.js translates drags and keystrokes into engine calls.
+// Every random draw comes from the level's seeded stream, so a game
+// is a pure function of its seed and the player's moves.
 
-import { SPLITS, LEVELS, DAILY_STARTS } from './chain-data.js';
+import { isWord } from "./dictionary.js";
+import {
+  findPathForWord,
+  findWords,
+  makeGrid,
+  mulberry32,
+  neighborsOf,
+  scoreWord,
+} from "./letters.js";
 
-// --- seeded RNG (mulberry32): same seed, same chain, every run ---
-export function makeRng(seed) {
-  let a = seed >>> 0;
-  return function next() {
-    a |= 0; a = (a + 0x6D2B79F5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
+export const GRID_SIZE = 6;
+export const COMBO_WINDOW = 6; // seconds to keep a streak alive
+export const HINT_COST = 50;
 
-export function seedFromString(text) {
-  let h = 2166136261;
-  for (let i = 0; i < text.length; i++) {
-    h ^= text.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
+// LEVELS is the twelve-level campaign. Targets climb, the clock
+// tightens, and fuses arrive at level two and multiply from there.
+export const LEVELS = [
+  { name: "First Sparks", target: 900, seconds: 75, sparkRate: 0.09, fuseCount: 0, seed: 1101 },
+  { name: "Fuse Lesson", target: 1150, seconds: 75, sparkRate: 0.09, fuseCount: 1, seed: 2202 },
+  { name: "Warm Grid", target: 1400, seconds: 72, sparkRate: 0.10, fuseCount: 1, seed: 3303 },
+  { name: "Ember Row", target: 1650, seconds: 72, sparkRate: 0.10, fuseCount: 2, seed: 4404 },
+  { name: "Kindling", target: 1950, seconds: 70, sparkRate: 0.11, fuseCount: 2, seed: 5505 },
+  { name: "Crossfire", target: 2250, seconds: 68, sparkRate: 0.11, fuseCount: 2, seed: 6606 },
+  { name: "Hot Corner", target: 2550, seconds: 66, sparkRate: 0.12, fuseCount: 3, seed: 7707 },
+  { name: "Powder Keg", target: 2850, seconds: 64, sparkRate: 0.12, fuseCount: 3, seed: 8808 },
+  { name: "Chain Reaction", target: 3200, seconds: 62, sparkRate: 0.13, fuseCount: 3, seed: 9909 },
+  { name: "Wildfire", target: 3550, seconds: 60, sparkRate: 0.13, fuseCount: 4, seed: 11110 },
+  { name: "Meltdown", target: 3900, seconds: 60, sparkRate: 0.14, fuseCount: 4, seed: 12111 },
+  { name: "Supernova", target: 4300, seconds: 58, sparkRate: 0.15, fuseCount: 5, seed: 13112 },
+];
 
-// --- junction graph built from the compound splits ---
-export function buildGraph(splits = SPLITS) {
-  const after = new Map();  // word -> set of words that can follow it
-  const before = new Map(); // word -> set of words that can precede it
-  const pairs = new Set();  // "A|B" for every compound A+B
-  for (const [a, b] of splits) {
-    pairs.add(a + '|' + b);
-    if (!after.has(a)) after.set(a, new Set());
-    if (!before.has(b)) before.set(b, new Set());
-    after.get(a).add(b);
-    before.get(b).add(a);
-  }
-  return { after, before, pairs };
-}
-
-export function isCompound(graph, a, b) {
-  return graph.pairs.has(a + '|' + b);
-}
-
-// Every word B that links A and C (A+B and B+C both compounds).
-export function validLinks(graph, a, c) {
-  const out = [];
-  const followers = graph.after.get(a);
-  if (!followers) return out;
-  for (const b of followers) {
-    if (isCompound(graph, b, c)) out.push(b);
-  }
-  return out.sort();
-}
-
-// Judge one guess: which sides form real compounds?
-export function checkGuess(graph, a, guess, c) {
-  const g = String(guess || '').toUpperCase().replace(/[^A-Z]/g, '');
-  const leftOk = g.length > 0 && isCompound(graph, a, g);
-  const rightOk = g.length > 0 && isCompound(graph, g, c);
-  return { guess: g, leftOk, rightOk, solved: leftOk && rightOk };
-}
-
-// The kernel: junctions a walk can continue from forever. Computed by
-// pruning dead ends until every survivor keeps a follower among survivors.
-// Endless mode walks only inside the kernel, so it can never get stuck.
-export function computeKernel(graph) {
-  const alive = new Set([...graph.after.keys()]);
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const w of [...alive]) {
-      const followers = graph.after.get(w) || new Set();
-      if (![...followers].some((f) => alive.has(f))) {
-        alive.delete(w);
-        changed = true;
-      }
-    }
-  }
-  return alive;
-}
-
-// Walk a chain of junctions: path[i] + path[i+1] is a compound, so puzzle i
-// shows (path[i], path[i+2]) and its canonical answer is path[i+1].
-// Seeded DFS with backtracking; never revisits a junction, never bounces
-// straight back (A -> B -> A would show a silly A ___ A puzzle).
-export function makePath(graph, start, links, rng, allowed = null) {
-  const need = links + 2;
-  const path = [start];
-  const used = new Set([start]);
-  function step() {
-    if (path.length >= need) return true;
-    const cur = path[path.length - 1];
-    const options = [...(graph.after.get(cur) || [])]
-      .filter((w) => !used.has(w) && w !== path[path.length - 2] && (!allowed || allowed.has(w)));
-    // seeded shuffle so each level seed yields its own chain
-    for (let i = options.length - 1; i > 0; i--) {
-      const j = Math.floor(rng() * (i + 1));
-      [options[i], options[j]] = [options[j], options[i]];
-    }
-    // while more chain is needed, try junctions with onward moves first
-    // (stable partition: shuffled variety survives inside each group)
-    if (path.length < need - 1) {
-      const alive = options.filter((w) => (graph.after.get(w)?.size || 0) > 0);
-      const dead = options.filter((w) => (graph.after.get(w)?.size || 0) === 0);
-      options.length = 0;
-      options.push(...alive, ...dead);
-    }
-    for (const w of options) {
-      path.push(w); used.add(w);
-      if (step()) return true;
-      path.pop(); used.delete(w);
-    }
-    return false;
-  }
-  if (!step()) throw new Error(`no chain of ${links} links from ${start}`);
-  return path;
-}
-
-// --- one run of the game ---
-export function createGame(graph, level, rng) {
-  const initialLinks = level.endless ? 10 : level.links;
-  const kernel = level.endless ? computeKernel(graph) : null;
-  const path = makePath(graph, level.start, initialLinks, rng, kernel);
-  return {
-    level,
-    path,
-    rng,
-    kernel,
-    index: 0,               // current puzzle = path[index] ___ path[index+2]
-    hearts: level.hearts,
-    heartsLost: 0,
-    score: 0,
-    streak: 0,              // consecutive first-try solves
-    bestStreak: 0,
-    hintsUsed: 0,
-    revealed: 0,            // letters revealed by hints on this puzzle
-    triedThisPuzzle: false, // any wrong guess or timeout on this puzzle
-    timeLeft: level.seconds,
-    status: 'playing',      // 'playing' | 'won' | 'lost'
-    history: [],            // {a, b, c, points, firstTry, missed}
-    lastEvent: null,
-  };
-}
-
-export function currentPuzzle(game) {
-  return {
-    a: game.path[game.index],
-    c: game.path[game.index + 2],
-    answer: game.path[game.index + 1],
-  };
-}
-
-export function scoreForSolve(game) {
-  const timeBonus = Math.min(60, Math.max(0, Math.round(game.timeLeft)) * 2);
-  const streakBonus = 25 * Math.min(game.streak, 4);
-  return 100 + timeBonus + streakBonus;
-}
-
-// Endless mode grows the chain as the player advances, walking only inside
-// the kernel (junctions that always keep a follower), so the chain can
-// never step into a dead end like BLANK -> ET. Recent junctions are avoided
-// while a fresh kernel follower exists.
-function extendPath(graph, game) {
-  const last = game.path[game.path.length - 1];
-  const recent = new Set(game.path.slice(-8));
-  const followers = [...(graph.after.get(last) || [])].filter((w) => game.kernel.has(w));
-  const fresh = followers.filter((w) => !recent.has(w));
-  const pool = fresh.length > 0 ? fresh : followers;
-  if (pool.length === 0) throw new Error(`endless chain stuck at ${last}`);
-  game.path.push(pool[Math.floor(game.rng() * pool.length)]);
-}
-
-function advance(graph, game, entry) {
-  game.history.push(entry);
-  game.index += 1;
-  game.revealed = 0;
-  game.triedThisPuzzle = false;
-  game.timeLeft = game.level.seconds;
-  if (game.level.endless) {
-    while (game.path.length < game.index + 6) extendPath(graph, game);
-  } else if (game.index >= game.level.links) {
-    game.status = game.hearts > 0 ? 'won' : 'lost';
-  }
-}
-
-export function submitGuess(graph, game, rawGuess) {
-  if (game.status !== 'playing') return { type: 'ignored' };
-  const { a, c } = currentPuzzle(game);
-  const verdict = checkGuess(graph, a, rawGuess, c);
-  if (!verdict.guess) return { type: 'empty' };
-  if (verdict.solved) {
-    const firstTry = !game.triedThisPuzzle && game.revealed === 0;
-    const points = scoreForSolve(game);
-    game.score += points;
-    game.streak = firstTry ? game.streak + 1 : 0;
-    game.bestStreak = Math.max(game.bestStreak, game.streak);
-    const event = {
-      type: 'solved', a, b: verdict.guess, c, points, firstTry,
-      streak: game.streak,
-    };
-    advance(graph, game, { a, b: verdict.guess, c, points, firstTry, missed: false });
-    if (game.status === 'won') event.type = 'won';
-    game.lastEvent = event;
-    return event;
-  }
-  game.hearts -= 1;
-  game.heartsLost += 1;
-  game.streak = 0;
-  game.triedThisPuzzle = true;
-  const event = {
-    type: 'wrong', a, b: verdict.guess, c,
-    leftOk: verdict.leftOk, rightOk: verdict.rightOk, hearts: game.hearts,
-  };
-  if (game.hearts <= 0) {
-    game.status = 'lost';
-    event.type = 'lost';
-    event.answer = currentPuzzle(game).answer;
-  }
-  game.lastEvent = event;
-  return event;
-}
-
-// A hint reveals the next letter of the canonical link for 30 points.
-export function useHint(graph, game) {
-  if (game.status !== 'playing') return { type: 'ignored' };
-  const { answer } = currentPuzzle(game);
-  if (game.revealed >= answer.length - 1) return { type: 'no-more-hints' };
-  game.revealed += 1;
-  game.hintsUsed += 1;
-  game.score = Math.max(0, game.score - 30);
-  return { type: 'hint', revealed: game.revealed, prefix: answer.slice(0, game.revealed) };
-}
-
-// Tick the per-link timer; running out costs a heart, reveals the answer,
-// and moves on (the chain keeps its shape, the miss stays in the recap).
-export function tick(graph, game, dtSeconds) {
-  if (game.status !== 'playing') return { type: 'ignored' };
-  game.timeLeft -= dtSeconds;
-  if (game.timeLeft > 0) return { type: 'tick', timeLeft: game.timeLeft };
-  const { a, c, answer } = currentPuzzle(game);
-  game.hearts -= 1;
-  game.heartsLost += 1;
-  game.streak = 0;
-  const event = { type: 'timeout', a, b: answer, c, hearts: game.hearts };
-  advance(graph, game, { a, b: answer, c, points: 0, firstTry: false, missed: true });
-  if (game.hearts <= 0) {
-    game.status = 'lost';
-    event.type = 'lost';
-  } else if (game.status === 'won') {
-    event.type = 'won';
-  }
-  game.lastEvent = event;
-  return event;
-}
-
-export function starsFor(game) {
-  if (game.status !== 'won') return 0;
-  if (game.heartsLost === 0) return 3;
-  if (game.heartsLost === 1) return 2;
+// lengthMultiplier pays for ambition: a seven-letter word is worth
+// eight times its letters before combo even speaks.
+export function lengthMultiplier(length) {
+  if (length >= 8) return 10;
+  if (length === 7) return 8;
+  if (length === 6) return 5;
+  if (length === 5) return 3;
+  if (length === 4) return 2;
   return 1;
 }
 
-// Endless mode: the chain grows as you play; the run ends only when hearts
-// run out. `links` is just the opening stretch generated up front.
-export function endlessLevel(seed) {
-  const starts = ['SUN', 'FIRE', 'BOOK', 'WATER', 'STAR', 'DAY', 'RAIN', 'WORK'];
+// timeBonusFor rewards long words with seconds back on the clock.
+export function timeBonusFor(length) {
+  if (length >= 7) return 4;
+  if (length >= 5) return 2;
+  return 0;
+}
+
+// dailySeed turns a calendar date (YYYYMMDD as a number) into the
+// seed every player shares that day.
+export function dailySeed(dateInt) {
+  return (Math.imul(dateInt, 2654435761) >>> 0) % 100000000;
+}
+
+// createGame deals a fresh board for a level config and returns the
+// state every other engine function mutates. `mode` is "level",
+// "daily" or "endless"; endless has no target, only survival.
+export function createGame(config, mode = "level") {
+  const grid = makeGrid(config.seed, GRID_SIZE, config.sparkRate, config.fuseCount);
+  const rand = mulberry32((config.seed ^ 0x9e3779b9) >>> 0);
+  let nextId = 1;
+  const tiles = grid.letters.map((letter, i) => ({
+    id: nextId++,
+    letter,
+    spark: grid.sparks.has(i),
+    fuse: grid.fuses.get(i) || 0,
+  }));
   return {
-    name: 'Endless Chain',
-    start: starts[seed % starts.length],
-    links: 10,
-    seconds: 20,
-    hearts: 3,
-    seed,
-    endless: true,
+    mode,
+    config,
+    size: GRID_SIZE,
+    tiles,
+    rand,
+    nextId,
+    path: [],
+    score: 0,
+    target: mode === "endless" ? Infinity : config.target,
+    timeLeft: config.seconds,
+    elapsed: 0,
+    streak: 0,
+    lastWordAt: -Infinity,
+    wordsFound: [],
+    foundSet: new Set(),
+    bestWord: null,
+    submissions: 0,
+    validSubmissions: 0,
+    sparksIgnited: 0,
+    fusesDefused: 0,
+    fusesBlasted: 0,
+    status: "playing",
+    proofWords: grid.proofWords,
   };
 }
 
-// The daily chain: everyone gets the same start and walk on a given date.
-export function dailyLevel(dateText) {
-  const seed = seedFromString('wordlink-daily-' + dateText);
-  return {
-    name: 'Daily Chain',
-    start: DAILY_STARTS[seed % DAILY_STARTS.length],
-    links: 8,
-    seconds: 25,
-    hearts: 3,
-    seed,
-    daily: dateText,
-  };
+// createLevelGame starts campaign level `index` (0-based).
+export function createLevelGame(index) {
+  return createGame(LEVELS[index], "level");
 }
 
-export { LEVELS };
+// createDailyGame starts today's shared board: two fuses, generous
+// sparks, a target tuned for a single sitting.
+export function createDailyGame(dateInt) {
+  return createGame(
+    { name: "Daily Spark", target: 1500, seconds: 75, sparkRate: 0.11, fuseCount: 2, seed: dailySeed(dateInt) },
+    "daily",
+  );
+}
+
+// createEndlessGame starts the survival board: no target, the clock
+// only refills through long words and defused fuses.
+export function createEndlessGame(seed = 424242) {
+  return createGame(
+    { name: "Endless", target: Infinity, seconds: 60, sparkRate: 0.11, fuseCount: 2, seed },
+    "endless",
+  );
+}
+
+// selectionWord spells the word the current path is tracing.
+export function selectionWord(state) {
+  return state.path.map((i) => state.tiles[i].letter).join("");
+}
+
+// selectCell grows or rewinds the path. Stepping onto a cell already
+// in the path rewinds to it (dragging backwards undoes), stepping to
+// a neighbor extends, anything else is ignored. Returns true when
+// the path changed.
+export function selectCell(state, index) {
+  if (state.status !== "playing") return false;
+  const at = state.path.indexOf(index);
+  if (at >= 0) {
+    if (at === state.path.length - 1) return false;
+    state.path = state.path.slice(0, at + 1);
+    return true;
+  }
+  if (state.path.length === 0) {
+    state.path = [index];
+    return true;
+  }
+  const last = state.path[state.path.length - 1];
+  if (neighborsOf(last, state.size).includes(index)) {
+    state.path.push(index);
+    return true;
+  }
+  return false;
+}
+
+// clearSelection drops the current path without scoring it.
+export function clearSelection(state) {
+  state.path = [];
+}
+
+// comboMultiplier is the streak, capped at four.
+export function comboMultiplier(state) {
+  return Math.min(4, Math.max(1, state.streak));
+}
+
+// collapseBoard drops surviving tiles down their columns and rains
+// fresh letters in from the seeded stream. Fresh tiles may arrive as
+// sparks; fuses only ever arrive through maybeSpawnFuse.
+function collapseBoard(state, cleared) {
+  const size = state.size;
+  const gone = new Set(cleared);
+  const next = new Array(state.tiles.length);
+  for (let col = 0; col < size; col++) {
+    const survivors = [];
+    for (let row = size - 1; row >= 0; row--) {
+      const i = row * size + col;
+      if (!gone.has(i)) survivors.push(state.tiles[i]);
+    }
+    let writeRow = size - 1;
+    for (const tile of survivors) {
+      next[writeRow * size + col] = tile;
+      writeRow--;
+    }
+    while (writeRow >= 0) {
+      const drawn = "etaoinsrhldcumfpgwybvkxjqz"[Math.floor(state.rand() * 26)];
+      next[writeRow * size + col] = {
+        id: state.nextId++,
+        letter: state.rand() < 0.38 ? "aeiou"[Math.floor(state.rand() * 5)] : drawn,
+        spark: state.rand() < state.config.sparkRate,
+        fuse: 0,
+      };
+      writeRow--;
+    }
+  }
+  state.tiles = next;
+}
+
+// maybeSpawnFuse keeps fuse pressure steady: every fifth valid word,
+// if the board holds fewer fuses than the level wants, a fresh fuse
+// of five lands on a random plain tile.
+function maybeSpawnFuse(state) {
+  if (!state.config.fuseCount) return;
+  if (state.validSubmissions % 5 !== 0) return;
+  const live = state.tiles.filter((t) => t.fuse > 0).length;
+  if (live >= state.config.fuseCount) return;
+  const plain = state.tiles
+    .map((t, i) => i)
+    .filter((i) => !state.tiles[i].spark && state.tiles[i].fuse === 0);
+  if (!plain.length) return;
+  const at = plain[Math.floor(state.rand() * plain.length)];
+  state.tiles[at].fuse = 5;
+}
+
+// submitSelection judges the traced path. On a valid word it scores,
+// ignites sparks, ticks fuses, collapses the board and checks the
+// win; on anything else it explains itself and resets the streak
+// where the rules say so. The result carries a snapshot of the
+// board before collapse so render.js can animate the burst.
+export function submitSelection(state) {
+  const word = selectionWord(state);
+  const result = {
+    ok: false, word, points: 0, reason: "", message: "",
+    base: 0, lenMult: 1, comboMult: 1, sparkBonus: 0, fuseBonus: 0,
+    timeBonus: 0, cleared: [], ignited: [], defused: [], blasts: [],
+    before: state.tiles.map((t) => ({ ...t })),
+    path: [...state.path],
+  };
+  if (state.status !== "playing") {
+    result.reason = "over";
+    return result;
+  }
+  state.submissions++;
+  if (word.length < 3) {
+    result.reason = "short";
+    result.message = "Words need at least 3 letters.";
+    return result;
+  }
+  if (state.foundSet.has(word)) {
+    result.reason = "repeat";
+    result.message = `"${word.toUpperCase()}" is already found.`;
+    clearSelection(state);
+    return result;
+  }
+  if (!isWord(word)) {
+    result.reason = "notword";
+    result.message = `"${word.toUpperCase()}" is not in the dictionary.`;
+    state.streak = 0;
+    clearSelection(state);
+    return result;
+  }
+
+  // A real word. Streak first: a word inside the combo window
+  // raises the multiplier this very word is paid at.
+  state.streak = state.elapsed - state.lastWordAt <= COMBO_WINDOW ? state.streak + 1 : 1;
+  state.lastWordAt = state.elapsed;
+  result.comboMult = comboMultiplier(state);
+  result.base = scoreWord(word);
+  result.lenMult = lengthMultiplier(word.length);
+  result.timeBonus = timeBonusFor(word.length);
+  let points = result.base * result.lenMult * result.comboMult;
+
+  const cleared = new Set(state.path);
+  // Sparks: every spark in the path ignites its eight neighbors for
+  // 15 points each, and ignited sparks ignite theirs in turn.
+  const sparkQueue = state.path.filter((i) => state.tiles[i].spark);
+  const ignitedSparks = new Set(sparkQueue);
+  while (sparkQueue.length) {
+    const at = sparkQueue.shift();
+    result.ignited.push(at);
+    state.sparksIgnited++;
+    for (const nb of neighborsOf(at, state.size)) {
+      if (!cleared.has(nb)) {
+        cleared.add(nb);
+        result.sparkBonus += 15;
+      }
+      if (state.tiles[nb].spark && !ignitedSparks.has(nb)) {
+        ignitedSparks.add(nb);
+        sparkQueue.push(nb);
+      }
+    }
+  }
+  result.sparkBonus = Math.min(300, result.sparkBonus); // chains thrill, capped pay
+  points += result.sparkBonus;
+
+  // Fuses in the path are defused for 100 points and two seconds.
+  for (const i of state.path) {
+    if (state.tiles[i].fuse > 0) {
+      result.defused.push(i);
+      result.fuseBonus += 100;
+      result.timeBonus += 2;
+      state.fusesDefused++;
+    }
+  }
+  points += result.fuseBonus;
+
+  // Every other fuse ticks down; one reaching zero blasts its row
+  // clear for no points and three seconds off the clock.
+  for (let i = 0; i < state.tiles.length; i++) {
+    if (cleared.has(i) || state.tiles[i].fuse <= 0) continue;
+    state.tiles[i].fuse--;
+    if (state.tiles[i].fuse === 0) {
+      const row = Math.floor(i / state.size);
+      result.blasts.push(row);
+      state.fusesBlasted++;
+      result.timeBonus -= 3;
+      for (let c = 0; c < state.size; c++) cleared.add(row * state.size + c);
+    }
+  }
+
+  result.cleared = [...cleared];
+  result.points = points;
+  result.ok = true;
+  result.message = `${word.toUpperCase()} +${points}`;
+  state.score += points;
+  state.timeLeft = Math.min(99, state.timeLeft + result.timeBonus);
+  state.validSubmissions++;
+  state.foundSet.add(word);
+  state.wordsFound.push({ word, points });
+  if (!state.bestWord || points > state.bestWord.points) {
+    state.bestWord = { word, points };
+  }
+  clearSelection(state);
+  collapseBoard(state, result.cleared);
+  maybeSpawnFuse(state);
+
+  if (state.score >= state.target) {
+    state.status = "won";
+    state.score += Math.floor(state.timeLeft) * 5; // time bonus
+  }
+  return result;
+}
+
+// tick advances the clock. The streak display decays when the combo
+// window lapses; the game ends when time runs out short of target
+// (endless simply ends, its score is the result).
+export function tick(state, dt) {
+  if (state.status !== "playing") return;
+  state.elapsed += dt;
+  state.timeLeft -= dt;
+  if (state.elapsed - state.lastWordAt > COMBO_WINDOW) state.streak = 0;
+  if (state.timeLeft <= 0) {
+    state.timeLeft = 0;
+    state.status = state.mode === "endless" ? "ended" : "lost";
+  }
+}
+
+// hint finds the longest word still hiding on the board that the
+// player has not found, charges HINT_COST, and returns its path for
+// render.js to flash. Null when the board is truly exhausted.
+export function hint(state) {
+  if (state.status !== "playing") return null;
+  const letters = state.tiles.map((t) => t.letter);
+  const candidates = findWords(letters, state.size, 60)
+    .filter((w) => !state.foundSet.has(w))
+    .sort((a, b) => b.length - a.length || scoreWord(b) - scoreWord(a));
+  if (!candidates.length) return null;
+  const path = findPathForWord(letters, state.size, candidates[0]);
+  if (!path) return null;
+  state.score = Math.max(0, state.score - HINT_COST);
+  return { word: candidates[0], path };
+}
+
+// starsFor grades a finished level: one star at target, two at
+// 1.25x, three at 1.55x. The time bonus counts, so fast wins shine.
+export function starsFor(state) {
+  if (state.mode === "endless") return 0;
+  if (state.score >= state.target * 1.55) return 3;
+  if (state.score >= state.target * 1.25) return 2;
+  if (state.score >= state.target) return 1;
+  return 0;
+}
+
+// accuracy is the share of submissions that were real, new words.
+export function accuracy(state) {
+  if (!state.submissions) return 1;
+  return state.validSubmissions / state.submissions;
+}

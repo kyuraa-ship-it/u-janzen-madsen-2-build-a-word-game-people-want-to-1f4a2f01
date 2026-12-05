@@ -1,9 +1,10 @@
-// WORDLINK — the entry program (Node 22+, standard library only).
-// It hands the game in: copies game/ and screenshots/ from beside this
-// file to /output and writes /output/dossier.json, the summary the judge
-// reads, with the vendored make.fun library.
+// SPARKSPELL — the entry program (Node 22+, standard library only).
+// It hands the game in: copies game/ and screenshots/ from beside
+// this file to /output and writes /output/dossier.json, the summary
+// the judge reads, with the vendored make.fun library.
 //
-// Run it outside the grader with MAKEFUN_OUTPUT_DIR standing in for /output:
+// Run it outside the grader with MAKEFUN_OUTPUT_DIR standing in for
+// /output (the game itself plays from game/index.html in Chrome):
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
 import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -21,10 +22,11 @@ if (existsSync(join(here, 'screenshots'))) {
   cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
 }
 
-// The gate scorer's caps for this bounty. Only text_max_bytes shapes the
-// dossier's bytes; the rest refuse an entry the scorer would refuse
-// (more than 4 screenshots or one over 256 KiB; more than 993 entries in
-// game/ or 48 MiB of game files in all; a path under game/ over 1000 bytes).
+// The gate scorer's caps for this bounty. Only text_max_bytes shapes
+// the dossier's bytes; the rest refuse an entry the scorer would
+// refuse (more than 4 screenshots or one over 256 KiB; more than 993
+// entries in game/ or 48 MiB of game files in all; a path under
+// game/ over 1000 bytes).
 writeFileSync(
   join(out, 'dossier.json'),
   buildDossier(out, {

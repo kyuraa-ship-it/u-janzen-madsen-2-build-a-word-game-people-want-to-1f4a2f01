@@ -1,327 +1,315 @@
-// WORDLINK boot: wires the engine to the interface, runs the per-link
-// timer, handles keyboard play, and sets up the deterministic scenes the
-// entry's screenshots are taken from (?shot=cover|play|win|levels).
+// main.js — SPARKSPELL's conductor.
+//
+// This file boots the page, owns the screen flow (menu, game,
+// report), runs the clock, and translates engine results into
+// bursts, banners and sounds. Rules live in engine.js, pixels in
+// render.js, hands in input.js; here they are merely introduced.
 
-import { LEVELS } from './chain-data.js';
+import { isWord } from "./dictionary.js";
 import {
-  buildGraph, makeRng, createGame, currentPuzzle, submitGuess, useHint,
-  tick, starsFor, endlessLevel, dailyLevel, seedFromString, checkGuess,
-} from './engine.js';
+  LEVELS, createDailyGame, createEndlessGame, createLevelGame, hint,
+  selectionWord, starsFor, submitSelection, tick,
+} from "./engine.js";
 import {
-  showScreen, renderBoard, renderSolvedBoard, renderHud, renderTimer,
-  renderFeedback, clearFeedback, renderHome, renderResult, markSolvedTiles,
-  shakeBoard,
-} from './ui.js';
+  initRender, paintBoard, paintBurst, paintCurrentWord, paintEndScreen,
+  paintHUD, paintLevelMap, paintWordsRail, setPausedVeil, showBanner,
+  showMessage, showScreen,
+} from "./render.js";
+import { attachInput } from "./input.js";
+import {
+  blastSound, clickSound, invalidSound, loseSound, setMuted, sparkSound,
+  tickSound, winSound, wordSound,
+} from "./sound.js";
+import { buildScene, runSelfTest } from "./scenes.js";
 
-const graph = buildGraph();
-const $ = (id) => document.getElementById(id);
-
+const STORAGE_KEY = "sparkspell-progress-v1";
 let game = null;
-let typed = '';
-let busy = false;
-let shotMode = false; // screenshot states: no celebration timers       // true during solve/lose transitions
+let levelIndex = 0;
+let paused = false;
 let rafId = null;
-let lastStamp = 0;
-let currentLevelIndex = -1;
+let lastTs = 0;
+let lastTickSecond = -1;
+let hintPath = null;
+let hintTimer = null;
+let input = null;
 
-// --- saved progress (stars per level, daily completion) ---
-const progress = loadProgress();
+// loadProgress reads stars and bests from localStorage, guarded:
+// private mode and odd browsers simply start fresh.
 function loadProgress() {
   try {
-    return JSON.parse(localStorage.getItem('wordlink-progress-v1')) || { stars: {}, dailyDone: '' };
-  } catch { return { stars: {}, dailyDone: '' }; }
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) return { stars: {}, dailyDone: false, dailyScore: 0, endlessBest: 0, ...JSON.parse(raw) };
+  } catch { /* fresh progress below */ }
+  return { stars: {}, dailyDone: false, dailyScore: 0, endlessBest: 0 };
 }
+
+let progress = loadProgress();
+
+// saveProgress persists the campaign record after a finished game.
 function saveProgress() {
-  try { localStorage.setItem('wordlink-progress-v1', JSON.stringify(progress)); } catch { /* private mode */ }
-}
-function todayText() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(progress));
+  } catch { /* progress is a courtesy, never a requirement */ }
 }
 
-// --- run control ---
-function startRun(level, levelIndex = -1, seedOverride = null) {
-  stopTimer();
-  currentLevelIndex = levelIndex;
-  game = createGame(graph, level, makeRng(seedOverride ?? level.seed));
-  typed = '';
-  busy = false;
-  clearFeedback();
-  showScreen('game');
-  renderBoard(game, typed);
-  renderHud(game);
-  renderTimer(game);
-  $('kbd').focus();
-  startTimer();
+// nextEndlessSeed deals each endless run a fresh board from a
+// stored run counter — varied, yet still a seeded stream.
+function nextEndlessSeed() {
+  progress.endlessRuns = (progress.endlessRuns || 0) + 1;
+  saveProgress();
+  return 424242 + progress.endlessRuns * 104729;
 }
 
-function startTimer() {
-  lastStamp = performance.now();
-  const step = (now) => {
+// todayInt is the local calendar date as YYYYMMDD, the daily seed.
+function todayInt() {
+  const now = new Date();
+  return now.getFullYear() * 10000 + (now.getMonth() + 1) * 100 + now.getDate();
+}
+
+// verdictFor classifies the traced word for the live word bar.
+function verdictFor(state) {
+  const word = selectionWord(state);
+  if (word.length < 3) return "";
+  if (state.foundSet.has(word)) return "repeat";
+  return isWord(word) ? "ok" : "bad";
+}
+
+// paintGame refreshes everything the game screen shows.
+function paintGame() {
+  paintBoard(game, { hintPath });
+  paintHUD(game);
+  paintWordsRail(game);
+  paintCurrentWord(game, verdictFor(game));
+}
+
+// startGame deals a state and brings the game screen forward.
+function startGame(state, index = 0) {
+  game = state;
+  levelIndex = index;
+  paused = false;
+  hintPath = null;
+  lastTickSecond = -1;
+  setPausedVeil(false);
+  showScreen("game");
+  paintGame();
+  showMessage(game.config.fuseCount
+    ? "Drag a word. Sparks ignite neighbors — spell through fuses before they hit 0!"
+    : "Drag across letters to spell a word. Longer words pay far more!");
+  startClock();
+}
+
+// startClock runs the animation-frame heartbeat: tick the engine,
+// repaint the HUD, warn through the final seconds, end on time.
+function startClock() {
+  cancelAnimationFrame(rafId);
+  lastTs = performance.now();
+  const step = (ts) => {
     rafId = requestAnimationFrame(step);
-    if (!game || game.status !== 'playing' || busy || document.hidden) {
-      lastStamp = now;
-      return;
+    if (!game || game.status !== "playing") return;
+    const dt = Math.min(0.1, (ts - lastTs) / 1000);
+    lastTs = ts;
+    if (paused || document.hidden) return;
+    tick(game, dt);
+    paintHUD(game);
+    const second = Math.ceil(game.timeLeft);
+    if (second <= 5 && second >= 1 && second !== lastTickSecond) {
+      lastTickSecond = second;
+      tickSound();
     }
-    const dt = Math.min(0.25, (now - lastStamp) / 1000);
-    lastStamp = now;
-    const event = tick(graph, game, dt);
-    renderTimer(game);
-    if (event.type === 'timeout' || event.type === 'lost' || event.type === 'won') {
-      onTimeout(event);
-    }
+    if (game.status !== "playing") finishGame();
   };
   rafId = requestAnimationFrame(step);
 }
 
-function stopTimer() {
-  if (rafId !== null) cancelAnimationFrame(rafId);
-  rafId = null;
+// onPathChanged repaints after every drag step and ticks the
+// rising click as the path grows.
+function onPathChanged() {
+  if (!game) return;
+  hintPath = null;
+  paintBoard(game);
+  paintCurrentWord(game, verdictFor(game));
+  clickSound(game.path.length);
 }
 
-function onTimeout(event) {
-  renderFeedback(event);
-  renderHud(game);
-  typed = '';
-  busy = true;
+// onSubmit plays the traced word: burst first, consequences after.
+function onSubmit() {
+  if (!game || game.status !== "playing" || paused) return;
+  const result = submitSelection(game);
+  input.resetTyped();
+  if (!result.ok) {
+    invalidSound();
+    showMessage(result.message, "bad");
+    paintBoard(game);
+    paintCurrentWord(game, verdictFor(game));
+    const board = document.getElementById("board");
+    board.classList.remove("shake");
+    void board.offsetWidth;
+    board.classList.add("shake");
+    return;
+  }
+  wordSound(result.comboMult);
+  if (result.ignited.length) sparkSound();
+  if (result.blasts.length) blastSound();
+  showBanner(
+    `${result.word.toUpperCase()} +${result.points}${result.comboMult > 1 ? ` 🔥×${result.comboMult}` : ""}`,
+    result.blasts.length ? "blast" : "good",
+  );
+  paintBurst(game, result);
+  paintHUD(game);
+  const notes = [];
+  if (result.ignited.length) notes.push(`Spark ignited ${result.ignited.length} tile${result.ignited.length > 1 ? "s" : ""} (+${result.sparkBonus})`);
+  if (result.defused.length) notes.push(`Fuse defused +${result.fuseBonus}`);
+  if (result.blasts.length) notes.push("A fuse blasted its row! −3s");
+  if (result.timeBonus > 0) notes.push(`+${result.timeBonus}s on the clock`);
+  showMessage(notes.length ? notes.join(" · ") : "Nice. Keep the streak alive — next word within 6s combos!", "good");
   setTimeout(() => {
-    busy = false;
-    if (game.status === 'playing') {
-      renderBoard(game, typed);
-      renderTimer(game);
-    } else {
-      finishRun();
-    }
-  }, 1400);
+    if (!game) return;
+    const beforeIds = new Set(result.before.map((t) => t.id));
+    const fresh = new Set(game.tiles.filter((t) => !beforeIds.has(t.id)).map((t) => t.id));
+    paintBoard(game, { hintPath, fresh });
+    paintHUD(game);
+    paintWordsRail(game);
+    paintCurrentWord(game, verdictFor(game));
+    if (game.status !== "playing") finishGame();
+  }, 300);
 }
 
-function finishRun() {
-  stopTimer();
-  if (game.status === 'won') {
-    if (currentLevelIndex >= 0) {
-      const s = starsFor(game);
-      if (s > (progress.stars[currentLevelIndex] || 0)) progress.stars[currentLevelIndex] = s;
-    }
-    if (game.level.daily) progress.dailyDone = game.level.daily;
-    saveProgress();
+// onHint flashes a real findable word, at the engine's price.
+function onHint() {
+  if (!game || game.status !== "playing" || paused) return;
+  const found = hint(game);
+  if (!found) {
+    showMessage("No fresh words hiding on this board — clear tiles with any word to rain new letters.", "warn");
+    return;
   }
-  renderResult(game);
-  showScreen('result');
+  hintPath = found.path;
+  paintBoard(game, { hintPath });
+  paintHUD(game);
+  showMessage(`Hint: "${found.word.toUpperCase()}" is hiding here (−50).`, "warn");
+  clearTimeout(hintTimer);
+  hintTimer = setTimeout(() => {
+    hintPath = null;
+    if (game) paintBoard(game);
+  }, 2600);
 }
 
-function doSubmit() {
-  if (!game || game.status !== 'playing' || busy || !typed) return;
-  const event = submitGuess(graph, game, typed);
-  renderFeedback(event);
-  renderHud(game);
-  if (event.type === 'solved' || event.type === 'won') {
-    typed = event.b;
-    renderSolvedBoard(event);
-    markSolvedTiles();
-    if (shotMode) return; // screenshot states render explicitly afterwards
-    busy = true;
-    setTimeout(() => {
-      busy = false;
-      typed = '';
-      if (game.status === 'playing') {
-        renderBoard(game, typed);
-        renderTimer(game);
-      } else {
-        finishRun();
-      }
-    }, 950);
-  } else if (event.type === 'wrong') {
-    shakeBoard();
-    busy = true;
-    setTimeout(() => { busy = false; typed = ''; renderBoard(game, typed); }, 450);
-  } else if (event.type === 'lost') {
-    shakeBoard();
-    busy = true;
-    setTimeout(() => { busy = false; finishRun(); }, 1600);
+// onTypedMiss tells the typist the board cannot spell that yet.
+function onTypedMiss(candidate) {
+  showMessage(`No path spells "${candidate.toUpperCase()}" on this board.`, "bad");
+}
+
+// onPauseToggle freezes or resumes the clock under a veil.
+function onPauseToggle() {
+  if (!game || game.status !== "playing") return;
+  paused = !paused;
+  setPausedVeil(paused);
+  document.getElementById("btn-pause").textContent = paused ? "▶ Resume" : "⏸ Pause";
+}
+
+// finishGame banks the result and shows the report card.
+function finishGame() {
+  cancelAnimationFrame(rafId);
+  if (game.mode === "level") {
+    const stars = starsFor(game);
+    if (stars > (progress.stars[levelIndex] || 0)) progress.stars[levelIndex] = stars;
+  } else if (game.mode === "daily") {
+    progress.dailyDone = game.status === "won" || progress.dailyDone;
+    progress.dailyScore = Math.max(progress.dailyScore, game.score);
+  } else if (game.mode === "endless") {
+    progress.endlessBest = Math.max(progress.endlessBest, game.score);
   }
+  saveProgress();
+  if (game.status === "won") winSound(); else loseSound();
+  paintEndScreen(game);
+  const nextBtn = document.getElementById("btn-next");
+  nextBtn.classList.toggle("hidden", !(game.mode === "level" && game.status === "won" && levelIndex < LEVELS.length - 1));
+  showScreen("end");
 }
 
-function doHint() {
-  if (!game || game.status !== 'playing' || busy) return;
-  const event = useHint(graph, game);
-  if (event.type === 'hint') {
-    typed = event.prefix;
-    renderFeedback(event);
-    renderBoard(game, typed);
-    renderHud(game);
-  }
-}
-
-function goHome() {
-  stopTimer();
+// goMenu returns to the campaign map with fresh progress painted.
+function goMenu() {
+  cancelAnimationFrame(rafId);
   game = null;
-  renderHome(progress, progress.dailyDone === todayText());
-  showScreen('home');
+  paintLevelMap(progress);
+  showScreen("menu");
 }
 
-// --- input ---
-document.addEventListener('keydown', (e) => {
-  if (!game || $('screen-game').classList.contains('hidden')) return;
-  if (e.key === 'Escape') { goHome(); return; }
-  if (busy) return;
-  if (e.key === 'Enter') { e.preventDefault(); doSubmit(); }
-  else if (e.key === 'Backspace') {
-    e.preventDefault();
-    typed = typed.slice(0, -1);
-    renderBoard(game, typed);
-  } else if (e.key === '?') { doHint(); }
-  else if (/^[a-zA-Z]$/.test(e.key) && typed.length < 14) {
-    typed += e.key.toUpperCase();
-    renderBoard(game, typed);
-  }
-});
-$('kbd').addEventListener('input', () => { $('kbd').value = ''; });
-$('board').addEventListener('click', () => $('kbd').focus());
-$('btn-submit').addEventListener('click', doSubmit);
-$('btn-hint').addEventListener('click', doHint);
-$('btn-quit').addEventListener('click', goHome);
-$('btn-menu').addEventListener('click', goHome);
-$('btn-replay').addEventListener('click', () => {
-  if (game) startRun(game.level, currentLevelIndex);
-});
-$('btn-next').addEventListener('click', () => {
-  const next = currentLevelIndex + 1;
-  if (next < LEVELS.length) startRun(LEVELS[next], next);
-  else goHome();
-});
-$('btn-daily').addEventListener('click', () => startRun(dailyLevel(todayText())));
-$('btn-endless').addEventListener('click', () => {
-  const seed = seedFromString('wordlink-endless-' + Date.now());
-  startRun(endlessLevel(seed));
-});
-$('level-grid').addEventListener('click', (e) => {
-  const card = e.target.closest('[data-level]');
-  if (card) startRun(LEVELS[Number(card.dataset.level)], Number(card.dataset.level));
-});
+// wireButtons connects every button on the three screens.
+function wireButtons() {
+  document.getElementById("btn-submit").addEventListener("click", onSubmit);
+  document.getElementById("btn-clear").addEventListener("click", () => {
+    if (!game) return;
+    game.path = [];
+    input.resetTyped();
+    onPathChanged();
+  });
+  document.getElementById("btn-hint").addEventListener("click", onHint);
+  document.getElementById("btn-pause").addEventListener("click", onPauseToggle);
+  document.getElementById("btn-menu").addEventListener("click", goMenu);
+  document.getElementById("btn-end-menu").addEventListener("click", goMenu);
+  document.getElementById("btn-replay").addEventListener("click", () => {
+    if (game.mode === "level") startGame(createLevelGame(levelIndex), levelIndex);
+    else if (game.mode === "daily") startGame(createDailyGame(todayInt()));
+    else startGame(createEndlessGame(nextEndlessSeed()));
+  });
+  document.getElementById("btn-next").addEventListener("click", () =>
+    startGame(createLevelGame(levelIndex + 1), levelIndex + 1));
+  document.getElementById("btn-daily").addEventListener("click", () =>
+    startGame(createDailyGame(todayInt())));
+  document.getElementById("btn-endless").addEventListener("click", () =>
+    startGame(createEndlessGame(nextEndlessSeed())));
+  document.getElementById("btn-continue").addEventListener("click", () => {
+    const next = LEVELS.findIndex((_, i) => !(progress.stars[i] > 0));
+    const at = next < 0 ? LEVELS.length - 1 : next;
+    startGame(createLevelGame(at), at);
+  });
+  document.getElementById("level-map").addEventListener("click", (event) => {
+    const card = event.target.closest(".level-card");
+    if (!card || card.disabled) return;
+    const at = Number(card.dataset.level);
+    startGame(createLevelGame(at), at);
+  });
+  const muteBtn = document.getElementById("btn-mute");
+  muteBtn.addEventListener("click", () => {
+    const nowMuted = muteBtn.dataset.muted !== "1";
+    muteBtn.dataset.muted = nowMuted ? "1" : "0";
+    muteBtn.textContent = nowMuted ? "🔇 Sound off" : "🔊 Sound on";
+    setMuted(nowMuted);
+  });
+}
 
-// --- deterministic screenshot scenes ---
-function setupShot(name) {
-  stopTimer();
-  shotMode = true;
-  document.body.classList.add('no-anim'); // settled frames for screenshots
-  if (name === 'cover' || name === 'levels') {
-    progress.stars = { 0: 3, 1: 3, 2: 2, 3: 3, 4: 1 };
-    progress.dailyDone = name === 'levels' ? todayText() : '';
-    renderHome(progress, progress.dailyDone === todayText());
-    showScreen('home');
-    if (name === 'levels') {
-      // frame the level map: collapse the how-to panel instead of scrolling
-      document.querySelector('.howto').style.display = 'none';
-    }
+// boot reads the URL: ?shot= builds a screenshot scene, ?selftest=1
+// runs the engine proof, anything else opens the menu.
+function boot() {
+  initRender();
+  wireButtons();
+  input = attachInput(document.getElementById("board"), {
+    state: () => game,
+    onPathChanged,
+    onSubmit,
+    onHint,
+    onPauseToggle,
+    onTypedMiss,
+  });
+  const params = new URLSearchParams(location.search);
+  if (params.has("selftest")) {
+    setMuted(true);
+    const report = runSelfTest();
+    const pre = document.getElementById("selftest-output");
+    pre.textContent = `SELFTEST ${report.passed === report.total ? "PASS" : "FAIL"} ${report.passed}/${report.total}\n` + report.lines.join("\n");
+    pre.classList.remove("hidden");
+    document.title = `SELFTEST ${report.passed}/${report.total}`;
+    window.__selftest = report;
     return;
   }
-  if (name === 'play') {
-    const level = LEVELS[2]; // Kitchen Table
-    game = createGame(graph, level, makeRng(level.seed));
-    currentLevelIndex = 2;
-    // solve the first three links cleanly for a streak of 3
-    let lastEvent = null;
-    for (let i = 0; i < 3; i++) {
-      lastEvent = submitGuess(graph, game, currentPuzzle(game).answer);
-    }
-    typed = currentPuzzle(game).answer.slice(0, 2);
-    game.timeLeft = level.seconds * 0.55;
-    showScreen('game');
-    renderBoard(game, typed);
-    renderHud(game);
-    renderTimer(game);
-    renderFeedback(lastEvent);
+  if (params.has("shot")) {
+    setMuted(true);
+    game = buildScene(params.get("shot"));
+    window.__shotReady = true;
     return;
   }
-  if (name === 'win') {
-    const level = LEVELS[0];
-    game = createGame(graph, level, makeRng(level.seed));
-    currentLevelIndex = 0;
-    let guard = 0;
-    while (game.status === 'playing' && guard++ < 20) {
-      submitGuess(graph, game, currentPuzzle(game).answer);
-    }
-    renderResult(game);
-    showScreen('result');
-  }
+  paintLevelMap(progress);
+  showScreen("menu");
 }
 
-// --- scripted self-test (?selftest=1): plays the real UI end to end ---
-function runSelfTest() {
-  const results = [];
-  const check = (name, cond) => results.push({ name, pass: Boolean(cond) });
-  stopTimer();
-
-  // 1. every level generates and is winnable with canonical answers
-  for (const lv of LEVELS) {
-    const g = createGame(graph, lv, makeRng(lv.seed));
-    let guard = 0;
-    while (g.status === 'playing' && guard++ < 40) submitGuess(graph, g, currentPuzzle(g).answer);
-    check(`level ${lv.name} winnable`, g.status === 'won' && starsFor(g) === 3);
-  }
-
-  // 2. wrong guess costs a heart and reports both sides
-  const g2 = createGame(graph, LEVELS[0], makeRng(LEVELS[0].seed));
-  const wrong = submitGuess(graph, g2, 'ZZZZ');
-  check('wrong guess costs heart', wrong.type === 'wrong' && g2.hearts === 2);
-
-  // 3. one-sided feedback: FLOWER links SUN but not DAY (fixed words, so
-  // the check holds whatever chain a level seed walks)
-  const part = checkGuess(graph, 'SUN', 'FLOWER', 'DAY');
-  const part2 = checkGuess(graph, 'DAY', 'FLOWER', 'POT');
-  check('one-sided feedback', part.leftOk === true && part.rightOk === false &&
-    part2.leftOk === false && part2.rightOk === true);
-
-  // 4. hint reveals a letter and costs points
-  const g4 = createGame(graph, LEVELS[0], makeRng(LEVELS[0].seed));
-  submitGuess(graph, g4, currentPuzzle(g4).answer);
-  const scoreBefore = g4.score;
-  const hint = useHint(graph, g4);
-  check('hint reveals + costs', hint.type === 'hint' && hint.prefix.length === 1 && g4.score === scoreBefore - 30);
-
-  // 5. timeout costs a heart, reveals the answer, advances
-  const g5 = createGame(graph, LEVELS[0], makeRng(LEVELS[0].seed));
-  const t = tick(graph, g5, 999);
-  check('timeout advances', t.type === 'timeout' && g5.hearts === 2 && g5.index === 1 && g5.history[0].missed);
-
-  // 6. three wrong guesses end the run
-  const g6 = createGame(graph, LEVELS[0], makeRng(LEVELS[0].seed));
-  submitGuess(graph, g6, 'QQ'); submitGuess(graph, g6, 'QQ');
-  const last = submitGuess(graph, g6, 'QQ');
-  check('three wrong = lost', last.type === 'lost' && g6.status === 'lost' && Boolean(last.answer));
-
-  // 7. endless chain survives 40 solves
-  const g7 = createGame(graph, endlessLevel(7), makeRng(7));
-  let solves = 0;
-  while (g7.status === 'playing' && solves < 40) {
-    if (submitGuess(graph, g7, currentPuzzle(g7).answer).type !== 'solved') break;
-    solves++;
-  }
-  check('endless survives 40 solves', solves === 40 && g7.status === 'playing');
-
-  // 8. UI drive: type the answer, submit with Enter, score moves
-  startRun(LEVELS[0], 0);
-  stopTimer();
-  typed = currentPuzzle(game).answer;
-  renderBoard(game, typed);
-  doSubmit();
-  check('UI submit solves', game.score > 0 && game.history.length === 1);
-  check('UI feedback shows compounds', $('feedback').textContent.includes('✓'));
-
-  const passed = results.filter((r) => r.pass).length;
-  const allPass = passed === results.length;
-  document.title = allPass ? 'SELFTEST PASS' : 'SELFTEST FAIL';
-  const box = $('selftest-results');
-  box.classList.remove('hidden');
-  box.textContent = JSON.stringify({ pass: allPass, passed, total: results.length, results });
-}
-
-// --- boot ---
-const params = new URLSearchParams(location.search);
-if (params.has('selftest')) {
-  runSelfTest();
-} else if (params.has('shot')) {
-  setupShot(params.get('shot'));
-} else {
-  goHome();
-}
+boot();
