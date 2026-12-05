@@ -44,6 +44,8 @@ function tileClass(tile, index, state, opts) {
   if (opts.hintPath && opts.hintPath.includes(index)) classes.push("hinted");
   if (opts.burst && opts.burst.includes(index)) classes.push("burst");
   if (opts.ignited && opts.ignited.includes(index)) classes.push("ignited");
+  if (opts.frozenBurst && opts.frozenBurst.includes(index)) classes.push("burst-frozen");
+  if (opts.frozenIgnited && opts.frozenIgnited.includes(index)) classes.push("ignited-frozen");
   if (opts.fresh && opts.fresh.has(tile.id)) classes.push("fresh");
   return classes.join(" ");
 }
@@ -167,13 +169,24 @@ export function showBanner(text, kind = "good", pinned = false) {
 
 // paintBurst freezes the moment of scoring: the old board with the
 // cleared tiles bursting and the ignited sparks flaring, before
-// main.js repaints the collapsed board a beat later.
-export function paintBurst(state, result) {
+// main.js repaints the collapsed board a beat later. With `frozen`
+// the burst holds mid-flare instead of animating away (scenes).
+export function paintBurst(state, result, frozen = false) {
   paintBoard(state, {
     tiles: result.before,
-    burst: result.cleared,
-    ignited: result.ignited,
+    burst: frozen ? [] : result.cleared,
+    ignited: frozen ? [] : result.ignited,
+    frozenBurst: frozen ? result.cleared : [],
+    frozenIgnited: frozen ? result.ignited : [],
   });
+}
+
+// paintPlayedWord shows a just-scored word in the word bar with its
+// points, the beat after a burst before the next drag begins.
+export function paintPlayedWord(word, points) {
+  els["current-word"].innerHTML =
+    `<span class="word-live ok">${word.toUpperCase().split("").join(" ")}</span>` +
+    ` <span class="word-tag ok">+${points} ✓</span>`;
 }
 
 // paintEndScreen fills the report card: verdict, stars, score,

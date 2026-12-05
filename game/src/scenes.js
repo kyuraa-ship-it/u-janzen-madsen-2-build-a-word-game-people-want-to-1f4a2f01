@@ -14,8 +14,9 @@ import {
   selectCell, selectionWord, starsFor, submitSelection, tick,
 } from "./engine.js";
 import {
-  paintBoard, paintCurrentWord, paintEndScreen, paintHUD, paintLevelMap,
-  paintWordsRail, showBanner, showMessage, showScreen,
+  paintBoard, paintBurst, paintCurrentWord, paintEndScreen, paintHUD,
+  paintLevelMap, paintPlayedWord, paintWordsRail, showBanner, showMessage,
+  showScreen,
 } from "./render.js";
 
 // bestWordOnBoard returns the highest-value findable word the state
@@ -69,26 +70,82 @@ export function sceneLevels() {
   return null;
 }
 
-// scenePlay freezes Ember Row mid-action: three words banked, the
-// streak at ×3, fuses ticked down to 2, and a spark word traced
-// and glowing, one release from igniting.
+// scenePlay freezes Ember Row at the loudest beat: three words
+// banked, then a spark word played and its chain ignition held
+// mid-flare — cleared tiles bursting, sparks glowing, the streak
+// at ×4 and a fuse one word from blasting its row.
+// chainReach counts how many sparks a path would ignite and how
+// many tiles the chain would clear, without playing it.
+function chainReach(state, path) {
+  const cleared = new Set(path);
+  const queue = path.filter((i) => state.tiles[i].spark);
+  const seen = new Set(queue);
+  let ignited = 0;
+  while (queue.length) {
+    const at = queue.shift();
+    ignited++;
+    for (const nb of neighborsOf(at, state.size)) {
+      cleared.add(nb);
+      if (state.tiles[nb].spark && !seen.has(nb)) {
+        seen.add(nb);
+        queue.push(nb);
+      }
+    }
+  }
+  return { ignited, cleared: cleared.size };
+}
+
 export function scenePlay() {
   const state = createLevelGame(3);
-  let last = null;
   for (let i = 0; i < 3; i++) {
     tick(state, 2);
-    last = playScriptedWord(state) || last;
+    playScriptedWord(state);
   }
-  const pick = bestWordOnBoard(state, true);
-  if (pick) state.path = pick.path;
+  tick(state, 2);
+  const letters = state.tiles.map((t) => t.letter);
+  const chainPick = findWords(letters, state.size, 80)
+    .filter((w) => !state.foundSet.has(w))
+    .map((w) => ({ word: w, path: findPathForWord(letters, state.size, w) }))
+    .filter((c) => c.path && c.path.some((i) => state.tiles[i].spark))
+    .map((c) => ({ ...c, ...chainReach(state, c.path), est: estimatedPoints(state, c) }))
+    .sort((a, b) => b.ignited - a.ignited || b.cleared - a.cleared || b.est - a.est)[0];
+  let result = null;
+  if (chainPick) {
+    state.path = chainPick.path;
+    result = submitSelection(state);
+  } else {
+    result = playScriptedWord(state, true);
+  }
   state.timeLeft = 41;
   showScreen("game");
-  paintBoard(state);
+  if (result) {
+    // The burst snapshot predates the fuse tick this word caused;
+    // bring surviving fuse badges to their post-word counts so the
+    // frozen board and the message tell the same story.
+    const clearedSet = new Set(result.cleared);
+    result.before.forEach((tile, i) => {
+      if (tile.fuse > 0 && !clearedSet.has(i)) tile.fuse = Math.max(0, tile.fuse - 1);
+    });
+    paintBurst(state, result, true);
+    paintPlayedWord(result.word, result.points);
+    showBanner(
+      result.ignited.length >= 2
+        ? `SPARK CHAIN ×${result.ignited.length} +${result.points} 🔥×${result.comboMult}`
+        : result.ignited.length === 1
+          ? `SPARK IGNITED +${result.points} 🔥×${result.comboMult}`
+          : `${result.word.toUpperCase()} +${result.points} 🔥×${result.comboMult}`,
+      "good", true,
+    );
+  } else {
+    paintBoard(state);
+    paintCurrentWord(state, "ok");
+  }
   paintHUD(state);
   paintWordsRail(state);
-  paintCurrentWord(state, "ok");
-  if (last) showBanner(`${last.word.toUpperCase()} +${last.points} 🔥×${last.comboMult}`, "good", true);
-  showMessage("Fuse at 2 — spell through it to defuse (+100). Sparks ignite their neighbors!", "warn");
+  const fuseLow = Math.min(...state.tiles.filter((t) => t.fuse > 0).map((t) => t.fuse), 99);
+  showMessage(fuseLow <= 2
+    ? `Spark chain! Neighbors ignite for +15 each. Fuse at ${fuseLow} — spell through it or its row blasts!`
+    : "Spark chain! Every spark ignites its neighbors — and ignited sparks ignite theirs.", "warn");
   return state;
 }
 

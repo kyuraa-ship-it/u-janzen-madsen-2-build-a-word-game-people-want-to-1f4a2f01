@@ -362,6 +362,20 @@ kbd {
   to { box-shadow: 0 4px 0 #b91c1c, 0 0 22px rgba(255, 60, 60, 0.95); }
 }
 
+.tile.burst-frozen {
+  transform: scale(1.1);
+  background: linear-gradient(180deg, #ffe9a8, #ffd76b);
+  box-shadow: 0 4px 0 #a96f1f, 0 0 20px rgba(255, 190, 60, 0.85);
+}
+
+.tile.ignited-frozen {
+  transform: scale(1.22);
+  background: linear-gradient(180deg, #fff3b0, #ffd23f);
+  box-shadow: 0 4px 0 #b97d10, 0 0 32px rgba(255, 210, 63, 1);
+  outline: 3px solid #fff7cc;
+  outline-offset: -3px;
+}
+
 .tile.hinted { outline: 3px solid var(--green); outline-offset: -3px; }
 .tile.burst { animation: burst 0.3s ease forwards; }
 .tile.ignited { animation: ignite 0.3s ease forwards; }
@@ -399,10 +413,10 @@ kbd {
 .banner {
   position: absolute;
   left: 50%;
-  top: 9%;
+  top: 5%;
   transform: translate(-50%, -50%) scale(0.8);
-  font-size: 34px;
-  background: rgba(20, 26, 46, 0.72);
+  font-size: 31px;
+  background: rgba(20, 26, 46, 0.6);
   padding: 6px 22px;
   border-radius: 999px;
   font-weight: 900;
