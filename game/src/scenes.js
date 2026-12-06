@@ -7,7 +7,7 @@
 // headlessly and reports every rule it can prove.
 
 import { dictionarySize, isWord } from "./dictionary.js";
-import { findPathForWord, findWords, makeGrid, neighborsOf, scoreWord } from "./letters.js";
+import { findPathForWord, findWords, makeGrid, mulberry32, neighborsOf, scoreWord } from "./letters.js";
 import {
   LEVELS, accuracy, comboMultiplier, createDailyGame, createEndlessGame,
   createGame, createLevelGame, dailySeed, hint, lengthMultiplier,
@@ -23,8 +23,7 @@ import {
 // has not used yet, with its path — the scripted player's eyes.
 function bestWordOnBoard(state, preferSpark = false) {
   const letters = state.tiles.map((t) => t.letter);
-  const candidates = findWords(letters, state.size, 60)
-    .filter((w) => !state.foundSet.has(w))
+  const candidates = findWords(letters, state.size, 60, state.foundSet)
     .map((w) => ({ word: w, path: findPathForWord(letters, state.size, w) }))
     .filter((c) => c.path)
     .map((c) => ({
@@ -70,7 +69,7 @@ export function sceneLevels() {
   return null;
 }
 
-// scenePlay freezes Ember Row at the loudest beat: three words
+// scenePlay freezes Ember Row at the loudest beat: four spark words
 // banked, then a spark word played and its chain ignition held
 // mid-flare — cleared tiles bursting, sparks glowing, the streak
 // at ×4 and a fuse one word from blasting its row.
@@ -97,14 +96,13 @@ function chainReach(state, path) {
 
 export function scenePlay() {
   const state = createLevelGame(3);
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 4; i++) {
     tick(state, 2);
-    playScriptedWord(state);
+    playScriptedWord(state, true);
   }
   tick(state, 2);
   const letters = state.tiles.map((t) => t.letter);
-  const chainPick = findWords(letters, state.size, 80)
-    .filter((w) => !state.foundSet.has(w))
+  const chainPick = findWords(letters, state.size, 80, state.foundSet)
     .map((w) => ({ word: w, path: findPathForWord(letters, state.size, w) }))
     .filter((c) => c.path && c.path.some((i) => state.tiles[i].spark))
     .map((c) => ({ ...c, ...chainReach(state, c.path), est: estimatedPoints(state, c) }))
@@ -175,19 +173,21 @@ function estimatedPoints(state, candidate) {
     + Math.min(300, sparkEst);
 }
 
-// sceneWin plays Fuse Lesson like a strong human: spark words to
-// build the streak and stir the board, small safe words near the
-// target, then one long spark word as the finisher — and stops on
-// the three-star report card that word earned.
+// sceneWin plays Fuse Lesson like a strong, fast human: small spark
+// words to build the streak and stir the board, a long hero word
+// once the streak is hot, then the biggest word on the board as the
+// finisher — and stops on the three-star report card it earned.
+// The seeded jitter keeps the scripted picks human-plausible (not
+// always the solver's first choice) while staying deterministic.
 export function sceneWin() {
   const state = createLevelGame(1);
   const target = state.target;
+  const rng = mulberry32(284645933);
   let guard = 0;
   while (state.status === "playing" && guard++ < 200) {
-    tick(state, 1.5);
+    tick(state, 0.8);
     const letters = state.tiles.map((t) => t.letter);
-    const candidates = findWords(letters, state.size, 80)
-      .filter((w) => !state.foundSet.has(w))
+    const candidates = findWords(letters, state.size, 80, state.foundSet)
       .map((w) => ({ word: w, path: findPathForWord(letters, state.size, w) }))
       .filter((c) => c.path)
       .map((c) => ({
@@ -197,20 +197,19 @@ export function sceneWin() {
       }))
       .sort((a, b) => b.est - a.est);
     if (!candidates.length) break;
-    const hero = candidates.find((c) => c.word.length >= 6 && c.est >= 400);
+    const hero = candidates.find((c) => c.word.length >= 6 && c.est >= 383);
     let pick;
-    if (state.score >= target * 0.9 && hero) {
-      pick = hero;
-    } else if (state.score >= target * 0.9) {
-      pick = candidates.filter((c) => state.score + c.est < target)
-        .sort((a, b) => a.est - b.est)[0] || candidates[0];
-    } else if (state.score >= target * 0.55 && hero && hero.est >= 520) {
+    if (state.score >= target * 0.787) {
+      pick = candidates[0];
+    } else if (state.score >= target * 0.531 && hero && hero.est >= 541) {
       pick = hero;
     } else {
-      pick = candidates.filter((c) => c.spark && c.est <= 240)
-        .sort((a, b) => a.est - b.est)[0]
-        || candidates.filter((c) => c.est <= 190).sort((a, b) => b.est - a.est)[0]
-        || candidates[candidates.length - 1];
+      const sparked = candidates.filter((c) => c.spark && c.est <= 247)
+        .sort((a, b) => a.est - b.est);
+      const plain = candidates.filter((c) => c.est <= 319)
+        .sort((a, b) => b.est - a.est);
+      const pool = sparked.length ? sparked : plain.length ? plain : candidates;
+      pick = pool[Math.floor(rng() * Math.min(4, pool.length))];
     }
     state.path = pick.path;
     submitSelection(state);
@@ -241,6 +240,18 @@ export function runSelfTest() {
   check("dictionary accepts spark family", isWord("spark") && isWord("sparks") && isWord("sparking"));
   check("dictionary rejects gibberish", !isWord("zzqx") && !isWord("youed"));
   check("dictionary is generous", dictionarySize() > 8000);
+  check("dictionary accepts real irregulars", isWord("ran") && isWord("children") &&
+    isWord("better") && isWord("leaves") && isWord("heroes") && isWord("written"));
+  check("dictionary rejects fake irregulars", !isWord("runned") && !isWord("childs") &&
+    !isWord("foots") && !isWord("heros") && !isWord("leafs"));
+  check("dictionary accepts function words", isWord("the") && isWord("was") &&
+    isWord("has") && isWord("she") && isWord("them") && isWord("should"));
+  check("dictionary rejects fake suffixes", !isWord("violaly") && !isWord("exiler") &&
+    !isWord("evest") && !isWord("aler") && !isWord("aunter") && !isWord("hurter") &&
+    !isWord("debtly") && !isWord("happies") && !isWord("appled"));
+  check("dictionary accepts real suffixes", isWord("happier") && isWord("happily") &&
+    isWord("player") && isWord("teacher") && isWord("running") && isWord("quickly") &&
+    isWord("gently") && isWord("truly") && isWord("watered"));
   check("scoreWord sums tile values", scoreWord("spark") === 11);
   check("length multipliers climb", lengthMultiplier(3) === 1 && lengthMultiplier(5) === 3 && lengthMultiplier(7) === 8);
   check("corner has 3 neighbors, center 8", neighborsOf(0, 6).length === 3 && neighborsOf(14, 6).length === 8);
@@ -366,6 +377,55 @@ export function runSelfTest() {
     const pb = bestWordOnBoard(b); b.path = pb.path; submitSelection(b);
   }
   check("same seed + same moves = same board", a.tiles.map((t) => t.letter).join("") === b.tiles.map((t) => t.letter).join("") && a.score === b.score);
+
+  // Collapse stress: play hundreds of random valid words across every
+  // level, the daily board and a long endless run, ignoring the clock
+  // and the target, and prove the board never dies — after every
+  // collapse at least six fresh words remain, one of them 4+ letters.
+  let collapseMoves = 0;
+  let collapseDead = 0;
+  let collapseMinFresh = Infinity;
+  const stressGames = [];
+  for (let i = 0; i < LEVELS.length; i++) stressGames.push({ make: () => createLevelGame(i), moves: 60 });
+  stressGames.push({ make: () => createDailyGame(20261207), moves: 60 });
+  stressGames.push({ make: () => createEndlessGame(987654), moves: 300 });
+  stressGames.push({ make: () => createEndlessGame(13579), moves: 200 });
+  for (const stress of stressGames) {
+    const s = stress.make();
+    s.target = Infinity;
+    s.timeLeft = 1e9;
+    const rng = mulberry32(555 + stress.moves);
+    for (let move = 0; move < stress.moves; move++) {
+      const letters = s.tiles.map((t) => t.letter);
+      const fresh = findWords(letters, s.size, 120, s.foundSet);
+      collapseMinFresh = Math.min(collapseMinFresh, fresh.length);
+      if (fresh.length < 6 || !fresh.some((w) => w.length >= 4)) { collapseDead++; break; }
+      const word = fresh[Math.floor(rng() * fresh.length)];
+      const path = findPathForWord(letters, s.size, word);
+      if (!path) { collapseDead++; break; }
+      s.path = path;
+      const r = submitSelection(s);
+      if (!r.ok) { collapseDead++; break; }
+      s.timeLeft = 1e9;
+      s.status = "playing";
+      collapseMoves++;
+    }
+  }
+  check("collapse stress: board never dies", collapseDead === 0 && collapseMoves >= 1000);
+  check("collapse stress: always 6+ fresh words", collapseMinFresh >= 6);
+
+  const hintAlive = createLevelGame(10);
+  let hintOk = true;
+  for (let i = 0; i < 25 && hintOk; i++) {
+    const h = hint(hintAlive);
+    if (!h) { hintOk = false; break; }
+    hintAlive.path = h.path;
+    const r = submitSelection(hintAlive);
+    if (!r.ok) hintOk = false;
+    hintAlive.timeLeft = 1e9;
+    hintAlive.status = "playing";
+  }
+  check("hint always finds a word on L11", hintOk);
 
   return { passed, total: lines.length, lines };
 }

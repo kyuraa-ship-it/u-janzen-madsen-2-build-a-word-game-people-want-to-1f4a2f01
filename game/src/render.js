@@ -237,7 +237,7 @@ export function paintLevelMap(progress) {
   els["campaign-fill"].style.width = `${(earned / (LEVELS.length * 3)) * 100}%`;
   els["daily-card-note"].textContent = progress.dailyDone
     ? `Today's board cleared · ${progress.dailyScore.toLocaleString("en-US")} pts`
-    : "One shared board a day · 1,500 pts to clear";
+    : "One shared board a day · 1,750 pts to clear";
   els["endless-card-note"].textContent = progress.endlessBest
     ? `Best run ${progress.endlessBest.toLocaleString("en-US")} pts`
     : "No target. The clock only refills through long words";

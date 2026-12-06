@@ -4,7 +4,8 @@
 // level deals the grid, so the same level always opens on the same
 // board. makeGrid refuses a board the solver cannot play: it keeps
 // dealing until findWords proves at least a dozen words are hiding in
-// the grid, one of them five letters or longer. The board never dies.
+// the grid, one of them five letters or longer. The engine holds the
+// same line after every collapse, so the board never dies.
 
 import { WORD_LIST } from "./dictionary.js";
 
@@ -36,7 +37,9 @@ const LETTER_BAG =
   "ssssuuuuuddddgggbbccmmppffhhvvwwyykjxqz";
 
 // drawLetter pulls one letter from the bag with the seeded stream.
-function drawLetter(rand) {
+// The engine's collapse refill draws through here too, so dealt and
+// refilled boards share the same vowel-rich letter distribution.
+export function drawLetter(rand) {
   return LETTER_BAG[Math.floor(rand() * LETTER_BAG.length)];
 }
 
@@ -77,9 +80,12 @@ export function neighborsOf(index, size) {
 
 // findWords walks every path on the board and collects the distinct
 // dictionary words of three or more letters, stopping early once
-// `limit` words are known. The generator uses it as a playability
-// proof; the self-test uses it to audit dealt boards.
-export function findWords(letters, size, limit = 40) {
+// `limit` words are known. Words in `exclude` (the ones a player has
+// already found) never count toward the limit, so a playability
+// proof stays honest even late in an endless run. The generator uses
+// it as a playability proof; the engine re-proves the board with it
+// after every collapse; the self-test uses it to audit boards.
+export function findWords(letters, size, limit = 40, exclude = null) {
   const found = new Set();
   const wordSet = WORD_SET;
   const visited = new Array(letters.length).fill(false);
@@ -90,7 +96,9 @@ export function findWords(letters, size, limit = 40) {
     if (!PREFIXES.has(next)) return;
     visited[index] = true;
     path.push(index);
-    if (next.length >= 3 && wordSet.has(next)) found.add(next);
+    if (next.length >= 3 && wordSet.has(next) && !(exclude && exclude.has(next))) {
+      found.add(next);
+    }
     if (next.length < 9) {
       for (const nb of neighborsOf(index, size)) {
         if (!visited[nb]) walk(nb, next);

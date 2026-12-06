@@ -9,6 +9,7 @@
 
 import { isWord } from "./dictionary.js";
 import {
+  drawLetter,
   findPathForWord,
   findWords,
   makeGrid,
@@ -25,17 +26,17 @@ export const HINT_COST = 50;
 // tightens, and fuses arrive at level two and multiply from there.
 export const LEVELS = [
   { name: "First Sparks", target: 900, seconds: 75, sparkRate: 0.09, fuseCount: 0, seed: 1101 },
-  { name: "Fuse Lesson", target: 1150, seconds: 75, sparkRate: 0.09, fuseCount: 1, seed: 2202 },
-  { name: "Warm Grid", target: 1400, seconds: 72, sparkRate: 0.10, fuseCount: 1, seed: 3303 },
-  { name: "Ember Row", target: 1650, seconds: 72, sparkRate: 0.10, fuseCount: 2, seed: 4404 },
-  { name: "Kindling", target: 1950, seconds: 70, sparkRate: 0.11, fuseCount: 2, seed: 5505 },
-  { name: "Crossfire", target: 2250, seconds: 68, sparkRate: 0.11, fuseCount: 2, seed: 6606 },
-  { name: "Hot Corner", target: 2550, seconds: 66, sparkRate: 0.12, fuseCount: 3, seed: 7707 },
-  { name: "Powder Keg", target: 2850, seconds: 64, sparkRate: 0.12, fuseCount: 3, seed: 8808 },
-  { name: "Chain Reaction", target: 3200, seconds: 62, sparkRate: 0.13, fuseCount: 3, seed: 9909 },
-  { name: "Wildfire", target: 3550, seconds: 60, sparkRate: 0.13, fuseCount: 4, seed: 11110 },
-  { name: "Meltdown", target: 3900, seconds: 60, sparkRate: 0.14, fuseCount: 4, seed: 12111 },
-  { name: "Supernova", target: 4300, seconds: 58, sparkRate: 0.15, fuseCount: 5, seed: 13112 },
+  { name: "Fuse Lesson", target: 1300, seconds: 75, sparkRate: 0.09, fuseCount: 1, seed: 2202 },
+  { name: "Warm Grid", target: 1550, seconds: 72, sparkRate: 0.10, fuseCount: 1, seed: 3303 },
+  { name: "Ember Row", target: 1800, seconds: 72, sparkRate: 0.10, fuseCount: 2, seed: 4404 },
+  { name: "Kindling", target: 2250, seconds: 70, sparkRate: 0.11, fuseCount: 2, seed: 5505 },
+  { name: "Crossfire", target: 2550, seconds: 68, sparkRate: 0.11, fuseCount: 2, seed: 6606 },
+  { name: "Hot Corner", target: 3150, seconds: 66, sparkRate: 0.12, fuseCount: 3, seed: 7707 },
+  { name: "Powder Keg", target: 3400, seconds: 64, sparkRate: 0.12, fuseCount: 3, seed: 8808 },
+  { name: "Chain Reaction", target: 4100, seconds: 62, sparkRate: 0.13, fuseCount: 3, seed: 9909 },
+  { name: "Wildfire", target: 4150, seconds: 60, sparkRate: 0.13, fuseCount: 4, seed: 11110 },
+  { name: "Meltdown", target: 4950, seconds: 54, sparkRate: 0.14, fuseCount: 4, seed: 12111 },
+  { name: "Supernova", target: 5450, seconds: 52, sparkRate: 0.15, fuseCount: 5, seed: 13112 },
 ];
 
 // lengthMultiplier pays for ambition: a seven-letter word is worth
@@ -111,7 +112,7 @@ export function createLevelGame(index) {
 // sparks, a target tuned for a single sitting.
 export function createDailyGame(dateInt) {
   return createGame(
-    { name: "Daily Spark", target: 1500, seconds: 75, sparkRate: 0.11, fuseCount: 2, seed: dailySeed(dateInt) },
+    { name: "Daily Spark", target: 1750, seconds: 75, sparkRate: 0.11, fuseCount: 2, seed: dailySeed(dateInt) },
     "daily",
   );
 }
@@ -164,13 +165,80 @@ export function comboMultiplier(state) {
   return Math.min(4, Math.max(1, state.streak));
 }
 
+// freshWords lists the words still hiding on the board that the
+// player has not found yet — the only words that keep a board alive.
+function freshWords(state, limit = 80) {
+  const letters = state.tiles.map((t) => t.letter);
+  return findWords(letters, state.size, limit, state.foundSet);
+}
+
+// boardPlayable is the proof every board must pass before play
+// continues: at least six fresh words, one of them four letters or
+// longer, so a hint always exists and the next move always does too.
+function boardPlayable(state) {
+  const fresh = freshWords(state);
+  return fresh.length >= 6 && fresh.some((w) => w.length >= 4);
+}
+
+// PLANT_WORDS are clean common words the last-resort repair writes
+// onto the board, one per row, when random refills keep failing.
+const PLANT_WORDS = `
+spark spell flame ember blaze light shine glow burn flare kindle match candle
+torch lantern fire heat warm bright star moon sun sky cloud rain snow wind
+storm river ocean lake beach island forest garden flower leaf tree grass
+stone rock gold silver copper iron steel glass wood paper book word letter
+story song music dance play game fun joy happy smile laugh dream wish hope
+love heart friend family home house door window table chair bread cake apple
+grape lemon peach melon berry sweet sugar honey milk cheese
+`.split(/\s+/).filter(Boolean);
+
+// ensurePlayable re-proves the board after a collapse and repairs it
+// until the proof passes. Repairs escalate, all from the seeded
+// stream so the game stays a pure function of seed and moves:
+// redraw the fresh refill tiles, reshuffle every letter, deal a
+// proven board's letters, and finally plant known words row by row.
+// The plant step cannot fail: six planted rows are six fresh words.
+function ensurePlayable(state, refill) {
+  if (boardPlayable(state)) return;
+  for (let attempt = 0; attempt < 40; attempt++) {
+    for (const i of refill) state.tiles[i].letter = drawLetter(state.rand);
+    if (boardPlayable(state)) return;
+  }
+  for (let attempt = 0; attempt < 24; attempt++) {
+    const letters = state.tiles.map((t) => t.letter);
+    for (let i = letters.length - 1; i > 0; i--) {
+      const j = Math.floor(state.rand() * (i + 1));
+      [letters[i], letters[j]] = [letters[j], letters[i]];
+    }
+    letters.forEach((letter, i) => { state.tiles[i].letter = letter; });
+    if (boardPlayable(state)) return;
+  }
+  for (let attempt = 0; attempt < 24; attempt++) {
+    const seed = Math.floor(state.rand() * 1000000000);
+    const grid = makeGrid(seed, state.size, state.config.sparkRate, 0);
+    grid.letters.forEach((letter, i) => { state.tiles[i].letter = letter; });
+    if (boardPlayable(state)) return;
+  }
+  const plants = PLANT_WORDS.filter((w) => !state.foundSet.has(w) && w.length <= state.size);
+  for (let row = 0; row < state.size; row++) {
+    const word = plants[row % plants.length];
+    for (let col = 0; col < word.length; col++) {
+      state.tiles[row * state.size + col].letter = word[col];
+    }
+  }
+}
+
 // collapseBoard drops surviving tiles down their columns and rains
-// fresh letters in from the seeded stream. Fresh tiles may arrive as
-// sparks; fuses only ever arrive through maybeSpawnFuse.
+// fresh letters in from the seeded stream, drawn from the same
+// vowel-rich bag that deals the opening board. Fresh tiles may
+// arrive as sparks; fuses only ever arrive through maybeSpawnFuse.
+// Before returning it re-proves the board playable, so a collapse
+// can never strand the player on a dead board.
 function collapseBoard(state, cleared) {
   const size = state.size;
   const gone = new Set(cleared);
   const next = new Array(state.tiles.length);
+  const refill = [];
   for (let col = 0; col < size; col++) {
     const survivors = [];
     for (let row = size - 1; row >= 0; row--) {
@@ -183,17 +251,19 @@ function collapseBoard(state, cleared) {
       writeRow--;
     }
     while (writeRow >= 0) {
-      const drawn = "etaoinsrhldcumfpgwybvkxjqz"[Math.floor(state.rand() * 26)];
-      next[writeRow * size + col] = {
+      const at = writeRow * size + col;
+      next[at] = {
         id: state.nextId++,
-        letter: state.rand() < 0.38 ? "aeiou"[Math.floor(state.rand() * 5)] : drawn,
+        letter: drawLetter(state.rand),
         spark: state.rand() < state.config.sparkRate,
         fuse: 0,
       };
+      refill.push(at);
       writeRow--;
     }
   }
   state.tiles = next;
+  ensurePlayable(state, refill);
 }
 
 // maybeSpawnFuse keeps fuse pressure steady: every fifth valid word,
@@ -347,12 +417,12 @@ export function tick(state, dt) {
 
 // hint finds the longest word still hiding on the board that the
 // player has not found, charges HINT_COST, and returns its path for
-// render.js to flash. Null when the board is truly exhausted.
+// render.js to flash. The collapse proof guarantees a fresh word
+// always exists, so null means the game is already over.
 export function hint(state) {
   if (state.status !== "playing") return null;
   const letters = state.tiles.map((t) => t.letter);
-  const candidates = findWords(letters, state.size, 60)
-    .filter((w) => !state.foundSet.has(w))
+  const candidates = freshWords(state, 60)
     .sort((a, b) => b.length - a.length || scoreWord(b) - scoreWord(a));
   if (!candidates.length) return null;
   const path = findPathForWord(letters, state.size, candidates[0]);

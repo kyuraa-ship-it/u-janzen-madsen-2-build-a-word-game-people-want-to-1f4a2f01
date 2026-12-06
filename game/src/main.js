@@ -179,7 +179,9 @@ function onHint() {
   if (!game || game.status !== "playing" || paused) return;
   const found = hint(game);
   if (!found) {
-    showMessage("No fresh words hiding on this board — clear tiles with any word to rain new letters.", "warn");
+    // The collapse proof guarantees a fresh word, so this is only a
+    // guard for a game that ended between the click and the hint.
+    showMessage("That game just ended — start a fresh board!", "warn");
     return;
   }
   hintPath = found.path;

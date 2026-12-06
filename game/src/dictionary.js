@@ -2,9 +2,12 @@
 //
 // BASE_WORDS is a hand-picked list of common English words a player might
 // plausibly spell on a 6x6 letter grid. At load time each base word grows
-// its regular family (plurals, -ed, -ing, -er, -est, -ly) so "spark"
-// also accepts "sparks", "sparked" and "sparking" without listing every
-// form by hand. The engine asks isWord(); the grid solver walks WORD_LIST.
+// only the family English actually gives it: verbs grow -ed/-ing (with
+// real irregular pasts, so "ran" scores and "runned" does not), nouns
+// grow plurals (with real irregulars, so "children" scores and "childs"
+// does not), gradable adjectives grow -er/-est and -ly, and function
+// words like "the" are accepted exactly as written. The engine asks
+// isWord(); the grid solver walks WORD_LIST.
 
 const BASE_WORDS = `
 ace act add age ago aid aim air ale all alp amp and ant ape apt arc are ark
@@ -352,44 +355,501 @@ wrestle wrinkle wrist write wrong yard yarn year yellow yesterday yield
 yoga young youth zebra zero zone zoo zoom
 `.split(/\s+/).filter(Boolean);
 
-// growFamily adds the regular inflections of one base word to the set:
-// plural -s/-es, past -ed, -ing, comparative -er/-est and adverb -ly,
-// with the usual spelling adjustments (drop a silent e, double a final
-// consonant after a short vowel, turn consonant+y into -ies/-ier/-ily).
+// EXTRA_BASES are common words the hand list missed (the game's own
+// vocabulary first: ignite, defuse, ember, combo) plus the -y/-ly
+// adjectives English actually uses (friendly, icy, snowy, ...).
+const EXTRA_BASES = `
+ignite defuse ember sparkle burn flare kindle combo streak timer bonus endless
+friendly lovely lively weekly monthly yearly hourly timely costly worldly manly
+kingly queenly ghostly beastly cowardly saintly priestly motherly fatherly
+brotherly sisterly scholarly orderly bodily earthly heavenly homely deathly
+fiery watery icy snowy rainy windy cloudy foggy stormy dusty sandy muddy salty
+sugary spicy smoky ashy rocky stony woody leafy grassy flowery fruity milky
+creamy buttery silky woolly cottony leathery glassy golden silvery coppery
+leaden tinny bloody bony hairy skinny fleshy muscly brainy hearty handy heady
+nosy mouthy toothy chesty leggy veiny nervy sweaty teary breathy wordy papery
+inky roomy beachy hilly seedy plummy figgy nutty beany corny wheaty oaty bready
+cakey peppery herby minty oniony orangey lemony peachy least
+man goose see begin fight creep bend bind cling fling forbid forgive grind
+kneel spit understand beautiful bake hot grim flower breathe city activity
+ability university calf self noisy humble handsome pleasant stupid healthy black
+purple probable romantic hike call
+`.split(/\s+/).filter(Boolean);
+
+// FUNCTION_WORDS are accepted exactly as written and grow no family:
+// "the" must score, "thes" must not.
+const FUNCTION_WORDS = `
+the for any her was has she his him its per via who how why got them that into
+should could been does done doing going both each while being may oxen
+`.split(/\s+/).filter(Boolean);
+
+// FUNCTION holds every word that grows no family at all, including
+// function words and past-tense forms already in the base list
+// ("went", "said", "took") whose regular families would be junk.
+const FUNCTION = new Set(`
+the for any her was has she his him its per via who how why got them that into
+should could been does done doing going both each while being may with from
+upon over under about after again once here there their these those they this
+then than too very must shall would might which where when what whom whose and
+but not you all had our out only some such another either neither none every
+did went gone said sold told held swam stuck struck dug hung lit spent sent
+lent wrote spoke broke stole woke wore tore swore took gave goes were are
+ought used least
+`.split(/\s+/).filter(Boolean));
+
+// VERBS is the set of base words that may grow -ed/-ing forms. A noun
+// or adjective never grows a verb family here, so "appled" and
+// "tableed" stay out while "sparking" and "running" stay in.
+const VERBS = new Set(`
+ace act add aid aim air allow answer appear apply argue arise arrive ask attack
+attempt attend attract avoid awake bake ban bar base bat battle bear beat
+become beg begin behave believe belong bend bet bid bite blame blast bleed
+bless blind block bloom blow blur blush boast boil bolt bomb bond book boost
+borrow bounce bow box branch brave break breathe bridge bring brush bubble
+build bundle burden burn burst bury bus buy calculate call calm camp cancel
+can carry cash catch cause celebrate chain change charge chase check chill
+chop choose claim clap clarify clash class claw clean clear click climb clock
+close cloud club clue coach coast code collect color come comfort command
+comment compare compete complain complete compose compound conceal conduct
+confess confide confirm conflict confuse congratulate connect conquer consent
+consist consult contact contain contest continue contract control convert cook
+cool copy correct cost count couple course cover crack crash crawl create
+credit creep crop cross crouch crowd cruise crunch crush cry cue curve
+cushion cut cycle damage dance dare dash date dawn deal debate decide declare
+decorate decrease defeat defend define delay delight deliver demand deny depart
+depend deposit derive describe desert design despair destroy detect develop
+devote dial die differ dig direct dirty disagree disappear discipline discount
+discover discuss dismiss display distance disturb ditch dive divide divorce
+dizzy document donate double doubt drag drain draw dream dress drift drill
+drink drip drive drop drown drum dry duck dull dump dust dwell dye earn ease
+eat echo edit educate elect embark embrace emerge employ empty enable enact
+encounter end enhance enjoy enroll ensure enter equip erase erect erupt escape
+esteem estimate exile exist exit expand expect explain explode explore export
+expose express extend eye face fade fail faint fall fancy farm fashion favor
+fear feast feather feed feel fence fetch fight figure file fill film filter
+finance find fine finger finish fire fit fix flag flame flash flee float flock
+flood floor flour flow fly focus fog foil fold follow fool force forget
+forgive form format forward found frame free freeze frequent frown fry fumble
+fund furl gain game gap garden gasp gather gaze gear gesture giggle give
+glance glare glide glimpse glory glow glue go govern grab grace grade grant
+grasp greet grin grind grip grit grow grudge grunt guard guess guide gun hail
+hand handle hang happen harbor harm harvest hatch hate haul hazard head heal
+heap hear heat hedge help hesitate hide hike hint hire hiss hit hold hollow
+home honor hook hope hose host hover howl humble hunt hurry hurt hush identify
+ignite ignore imagine imply import impose improve inch include increase index
+indicate inflate inform inject injure inquire insist inspect inspire install
+insult intend interact interest interpret interrupt interview introduce invent
+invest invite involve iron isolate issue jam jar jazz jest jet join joke jolt
+judge jump keep kick kid kill kiss kneel knit knock know label labor lace lack
+land lash last laugh lay lead leaf leak lean leap learn leave lecture lend let
+level license lie lift light like limit line link list listen live load loan
+locate lock log long look loom loop loot lose lounge love lumber lump lure
+lust maintain make manage march mark marry mash mask mass master match mate
+matter maze mean measure melt mend mention merge merit mesh mess milk mill
+mimic mince mind mine mint mirror miss mistake mix moan mob mock model modify
+mold monitor moor mop mount move mow multiply mumble murder murmur muse nail
+name nap narrow navigate need neglect negotiate nest net nod nominate note
+notice numb nurse obey obscure observe obtain occupy occur offer oil omit open
+oppose orbit order organize ornament owe own pace pack paddle page pain paint
+pair panic pant paper parade park parrot part partner pass patch pattern pause
+pave paw pay peak peel peer peg pen pension perceive perfect perform permit
+phase phone phrase pick picnic picture piece pile pilot pine pioneer pipe pitch
+pity pivot place plan plane plant play plead please pledge plot plow pluck plug
+plunge ply pocket point poise poke polish poll pool pose position possess post
+pot pound pour pout powder power praise prank pray preach predict prefer
+prepare present preserve press prevent price prime print probe process produce
+profit program project promise proof propel propose prosper protect prove
+provide prowl prune pry puff pull pulp pulse pump punch purchase purge purr
+pursue push put puzzle quack quail quake qualify quarrel quench query quest
+queue quiet quit quiz quote race rack rage raid rain raise rake rally ram ramp
+ranch range rank rant rap rate reach react read reap rear reason rebel recall
+receive recess reckon record recycle reduce refer refine reform refuse regard
+register regret reign rein relax relay release rely remain remark remedy
+remember remind remove render rent repair repeat repel replace reply report
+require rescue resemble reserve resist resource respect respond rest restore
+restrict result resume retain retire return reveal review reward rhyme rib rid
+ride rifle ring rinse riot ripple rise risk rival rivet roam roar roast rock
+roll roof root rope rot rough round rouse route rove rub rue ruin rule rumble
+rumple run rush rust saddle sail salute sample sanction sand satisfy sauce
+save savor saw say scale scan scar scare scatter scheme school scoop scope
+scorch score scorn scout scowl scrap screen screw script scrub sculpt search
+season seat second secure seed seek seem seep seize select sell send sense
+sentence separate serve set settle sever sew shade shake shame shape share
+shave shear shed shell shift shine shirk shock shoe shoot shop shore shout
+shove show shower shred shriek shrink shrug shut shy side sigh sign signal
+silence sin sing sink sip sit situate skate sketch skid skim skip slam slap
+slash slate sleep slice slide slight slim sling slink slip slit slog slope
+slot slow slug slump slur slush smack smash smear smell smelt smile smirk
+smite smoke smooth smudge snack snake snap snare snarl snatch sneak sneer
+sneeze snide sniff snip snipe snore snort snow snub snug soak soap soar sob
+soil solve soothe sort sound sour space spade span spare spark spawn speak
+spear speck speed spell spend spill spin spiral spite splash split spoil
+sponsor spool spoon sport spot spout sprain sprawl spray spread spring sprint
+sprout spruce spy squash squat squeak squeal squeeze squint squirm squirt stab
+stack staff stage stain stake stalk stall stamp stand staple stare start stash
+state station stay steal steam steel steer stem step stew stick sting stink
+stint stir stitch stock stoke stomp stone stoop stop store storm stow strap
+stray streak stream stress stretch stride strike string strip strive stroke
+stroll struggle strum strut stub study stuff stumble stun stunt subdue subject
+submit succeed suck sue suffer sugar suggest suit sulk sum summon supply
+support suppose surf surge surpass surprise surround survey survive suspect
+sustain swab swag swallow swamp swap swarm swear sweat sweep sweet swell swim
+swing swipe switch swivel swoon swoop symbolize table tack tackle tag tail
+taint take talk tally tame tan tangle tank tap tape target task taste tattoo
+taunt tax teach tear tease teem tell temper tempt tend tense test tether text
+thank thaw thicken thin think thirst thread thrill thrive throttle throw
+thrust thud thump thunder thwart tick ticket tide tidy tie tile till tilt time
+tinker tint tip tire toast toddle toil toll tone topple torment torture toss
+total touch tour tow towel tower toy trace track trade trail train transfer
+transform translate transmit transport trap travel tread treasure treat trek
+tremble trench trend trick trigger trim trip triumph troop trot trouble truck
+trumpet trust try tube tuck tug tumble tune tunnel turn tutor tweak tweet twin
+twine twinkle twirl twist twitch type uncover undergo undo unfold unhappy
+unite unlock until unwind unzip update upgrade uphold upset urge use utter
+vacuum value vanish vary vault veer veil vent venture vex vibrate violate
+visit visualize vocalize voice void volunteer vote vouch vow voyage wade wag
+wage wail wait wake walk wall wander want ward warm warn warrant wash waste
+watch water wave waver wax wear weave wedge weed weep weigh welcome weld wet
+whack wheel whiff whine whip whirl whisk whisper whistle whittle whiz wield
+will wilt win wince wind wink winter wipe wire wish withdraw wither witness
+wobble wonder word work worry worship wound wrap wreck wrest wrestle wriggle
+wring wrinkle write writhe wrong yawn yearn yell yield yodel yoke yowl zigzag
+zip zone zoom defuse sparkle flare kindle streak bloody have found saw traffic
+meet dim slim trim bind cling fling forbid forgive grind kneel spit understand
+bend begin fight creep see bake letter water ice salt sugar spice wood flower
+fruit cream butter bone hair skin flesh brain heart nose mouth tooth chest leg
+vein nerve paper ink room beach hill pepper breathe jog star admit agree
+`.split(/\s+/).filter(Boolean));
+
+// ADJECTIVES may grow an adverb -ly form (quickly, happily, gently).
+const ADJECTIVES = new Set(`
+absurd active actual afraid alive ancient angry apt awful awkward bad basic
+beautiful bitter bold brave brief bright brisk broad busy calm capable careful
+casual certain cheap civil clean clear clever close cold comic common complete
+constant content correct cozy crazy crisp crucial cruel curious current daily
+dark dead dear deep dense direct dirty distinct dizzy double dry dull eager
+early easy elegant empty endless entire equal exact expert fair false famous
+fancy far fast fierce final fine firm first fit flat fluent fond formal former
+foul fragile free frequent fresh friendly full funny general gentle genuine
+glad gorgeous grand grateful grave great green happy hard harsh healthy heavy
+high hollow holy honest hot huge humble hungry icy ideal idle ill immense
+instant intense internal joint keen kind large late lazy legal level light
+likely lively lonely long loose loud lovely low loyal lucky mad magic main
+major mean mere merry mild minor modern modest moral most mute narrow nasty
+native natural near neat necessary negative new next nice noble noisy normal
+novel numb obscure obvious odd official old open ordinary original outer oval
+overall pale patient peculiar perfect permanent physical plain pleasant polite
+poor popular possible powerful practical present pretty primary prime principal
+private probable proper proud public pure purple quick quiet rapid rare raw
+ready real recent red regular remote rich right rigid ripe robust romantic
+rough round royal rude sad safe sane scenic secret secure serious severe shallow
+sharp short shy sick silent silly silver similar simple single slight slim slow
+small smart smooth snug social soft soggy solid sore sorry sour special stable
+stale steady steep stern stiff still straight strange strict strong stupid
+sturdy sudden sunny super supreme sure sweet swift symbolic tall tame tender
+tense terrible thick thin thirsty thorough tidy tight timid tiny total tough
+traditional true typical ugly ultimate unable unaware unfair unhappy uniform
+unique unknown unusual upper urban useful usual utmost vacant vague vain valid
+various vast vicious visible visual vital vivid vocal vulnerable warm weak
+weary weird welcome wet white whole wicked wide wild wise witty wrong yellow
+young zealous timely costly worldly manly kingly queenly ghostly beastly
+cowardly saintly priestly motherly fatherly brotherly sisterly scholarly
+orderly bodily earthly heavenly homely deathly fiery watery snowy rainy windy
+cloudy foggy stormy dusty sandy muddy salty sugary spicy smoky ashy rocky stony
+woody leafy grassy flowery fruity milky creamy buttery silky woolly cottony
+leathery glassy golden silvery coppery leaden tinny bloody bony hairy skinny
+fleshy muscly brainy hearty handy heady nosy mouthy toothy chesty leggy veiny
+nervy sweaty teary breathy wordy papery inky roomy beachy hilly seedy plummy
+figgy nutty beany corny wheaty oaty bready cakey peppery herby minty oniony
+orangey lemony peachy just useful weekly monthly yearly hourly due beautiful
+sole last
+`.split(/\s+/).filter(Boolean));
+
+// COMPARATIVE lists the adjectives English actually compares with
+// -er/-est. Everything else compares with "more", so "famouser" and
+// "actualer" never appear; nouns and verbs never compare at all, so
+// "exiler", "evest", "aler" and "hurter" never appear either.
+const COMPARATIVE = new Set(`
+big small tall short long fast slow hot cold warm cool hard soft dark bright
+light heavy happy sad angry hungry thirsty ready easy busy pretty funny early
+lazy crazy noisy dirty silly ugly safe brave nice wide deep high low strong
+weak rich poor young old new great sweet sour bitter sharp dull thick thin fat
+flat round square red blue green black white pink purple gray yellow
+glad mad sane kind free true right wrong sure pure rare fair foul full empty
+clean clear close fine grand large loud narrow clever simple gentle quiet
+polite stupid common pleasant handsome cruel humble noble merry tidy tiny witty
+sunny dizzy soggy healthy lonely friendly near wet dry shy sly wry dim slim
+trim grim lively lovely timely costly worldly manly ghostly beastly saintly
+homely deathly fiery icy snowy rainy windy cloudy foggy stormy dusty sandy
+muddy salty spicy smoky ashy rocky stony woody leafy grassy flowery fruity
+milky creamy buttery silky woolly glassy tinny bloody bony hairy skinny fleshy
+muscly brainy hearty handy heady nosy mouthy toothy chesty leggy veiny nervy
+sweaty teary breathy wordy inky roomy beachy hilly seedy plummy figgy nutty
+beany corny wheaty oaty bready cakey peppery herby minty oniony orangey lemony
+peachy
+`.split(/\s+/).filter(Boolean));
+
+// IRREG_COMPARATIVE holds the comparisons no suffix rule can make.
+const IRREG_COMPARATIVE = {
+  good: ["better", "best"], bad: ["worse", "worst"], ill: ["worse", "worst"],
+  well: ["better", "best"], far: ["farther", "farthest", "further", "furthest"],
+  little: ["less", "least"], many: ["more", "most"], much: ["more", "most"],
+  late: ["later", "latest", "latter", "last"],
+};
+
+// IRREG_PAST maps a verb to its real past forms. A verb listed here
+// never grows a regular -ed, so "ran" scores and "runned" does not.
+const IRREG_PAST = {
+  arise: ["arose", "arisen"], awake: ["awoke", "awoken"], bear: ["bore", "borne", "born"],
+  beat: ["beat", "beaten"], become: ["became"], begin: ["began", "begun"],
+  bend: ["bent"], bet: ["bet"], bid: ["bid", "bade"], bind: ["bound"],
+  bite: ["bit", "bitten"], bleed: ["bled"], blow: ["blew", "blown"],
+  break: ["broke", "broken"], bring: ["brought"], build: ["built"],
+  burn: ["burnt", "burned"], burst: ["burst"], buy: ["bought"],
+  catch: ["caught"], choose: ["chose", "chosen"], cling: ["clung"],
+  come: ["came"], cost: ["cost"], creep: ["crept"], cut: ["cut"],
+  deal: ["dealt"], dig: ["dug"], do: ["did", "done"], draw: ["drew", "drawn"],
+  dream: ["dreamt", "dreamed"], drink: ["drank", "drunk"], drive: ["drove", "driven"],
+  dwell: ["dwelt", "dwelled"], eat: ["ate", "eaten"], fall: ["fell", "fallen"],
+  feed: ["fed"], feel: ["felt"], fight: ["fought"], find: ["found"],
+  flee: ["fled"], fling: ["flung"], fly: ["flew", "flown"],
+  forbid: ["forbade", "forbidden"], forget: ["forgot", "forgotten"],
+  forgive: ["forgave", "forgiven"], freeze: ["froze", "frozen"],
+  get: ["got", "gotten"], give: ["gave", "given"], go: ["went", "gone"],
+  grind: ["ground"], grow: ["grew", "grown"], hang: ["hung"], have: ["had"],
+  hear: ["heard"], hide: ["hid", "hidden"], hit: ["hit"], hold: ["held"],
+  hurt: ["hurt"], keep: ["kept"], kneel: ["knelt"], knit: ["knit", "knitted"],
+  know: ["knew", "known"], lay: ["laid"], lead: ["led"],
+  lean: ["leant", "leaned"], leap: ["leapt", "leaped"], learn: ["learnt", "learned"],
+  leave: ["left"], lend: ["lent"], let: ["let"], lie: ["lay", "lain", "lied"],
+  light: ["lit"], lose: ["lost"], make: ["made"], mean: ["meant"],
+  meet: ["met"], pay: ["paid"], put: ["put"], quit: ["quit"], read: ["read"],
+  rid: ["rid"], ride: ["rode", "ridden"], ring: ["rang", "rung"],
+  rise: ["rose", "risen"], run: ["ran"], say: ["said"], see: ["saw", "seen"],
+  seek: ["sought"], sell: ["sold"], send: ["sent"], set: ["set"],
+  shake: ["shook", "shaken"], shed: ["shed"], shine: ["shone"], shoot: ["shot"],
+  show: ["showed", "shown"], shrink: ["shrank", "shrunk"], shut: ["shut"],
+  sing: ["sang", "sung"], sink: ["sank", "sunk"], sit: ["sat"],
+  sleep: ["slept"], slide: ["slid"], sling: ["slung"], slink: ["slunk"],
+  slit: ["slit"], smell: ["smelt", "smelled"], speak: ["spoke", "spoken"],
+  spell: ["spelt", "spelled"], spend: ["spent"], spill: ["spilt", "spilled"],
+  spin: ["spun"], spit: ["spat"], split: ["split"], spoil: ["spoilt", "spoiled"],
+  spread: ["spread"], spring: ["sprang", "sprung"], stand: ["stood"],
+  steal: ["stole", "stolen"], stick: ["stuck"], sting: ["stung"],
+  stink: ["stank", "stunk"], strike: ["struck"], string: ["strung"],
+  strive: ["strove", "striven"], swear: ["swore", "sworn"], sweep: ["swept"],
+  swell: ["swelled", "swollen"], swim: ["swam", "swum"], swing: ["swung"],
+  take: ["took", "taken"], teach: ["taught"], tear: ["tore", "torn", "teared"],
+  tell: ["told"], think: ["thought"], throw: ["threw", "thrown"],
+  tread: ["trod"], understand: ["understood"], wake: ["woke", "woken"],
+  wear: ["wore", "worn"], weave: ["wove", "woven"], weep: ["wept"],
+  wet: ["wet", "wetted"], win: ["won"], wind: ["wound", "winded"], wring: ["wrung"],
+  write: ["wrote", "written"],
+};
+
+// IRREG_PLURAL maps a word to its real plural forms, so "children"
+// scores and "childs" does not.
+const IRREG_PLURAL = {
+  child: ["children"], man: ["men"], woman: ["women"], foot: ["feet"],
+  tooth: ["teeth"], goose: ["geese"], mouse: ["mice"], person: ["people"],
+  ox: ["oxen"], hero: ["heroes"], tomato: ["tomatoes"], potato: ["potatoes"],
+  volcano: ["volcanoes"], echo: ["echoes"], mango: ["mangoes"],
+  quiz: ["quizzes"], whiz: ["whizzes"], leaf: ["leaves"], life: ["lives"],
+  wife: ["wives"], knife: ["knives"], wolf: ["wolves"], half: ["halves"],
+  shelf: ["shelves"], loaf: ["loaves"], thief: ["thieves"], calf: ["calves"],
+  self: ["selves"], scarf: ["scarves"], dwarf: ["dwarves"], elf: ["elves"],
+  wharf: ["wharves"], hoof: ["hooves"], die: ["dice", "dies"], fish: ["fishes"],
+};
+
+// NO_PLURAL words never grow a plural: uncountable nouns and nouns
+// whose plural is themselves.
+const NO_PLURAL = new Set(`
+news sheep deer series furniture luggage baggage equipment information advice
+evidence knowledge chaos music hockey biology ecology poetry mud dirt gold
+silver zinc oxygen
+`.split(/\s+/).filter(Boolean));
+
+// PLURAL_BLOCK lists pure adjectives and quantifiers with no plural
+// or third-person form: "happies", "bigs" and "new" + s ("news" by
+// accident) must never score.
+const PLURAL_BLOCK = new Set(`
+happy sad angry hungry thirsty easy busy pretty early lazy crazy noisy silly
+ugly small tall long slow warm cool hard soft dark bright heavy strong weak
+rich poor young old new mad sane nice deep thick bad false real sure pure rare
+full grand large loud clever simple gentle polite stupid pleasant handsome
+cruel merry tiny witty sunny dizzy soggy healthy lonely lovely lively monthly
+yearly hourly timely costly worldly manly kingly queenly ghostly beastly
+cowardly saintly priestly motherly fatherly brotherly sisterly scholarly
+bodily earthly heavenly homely deathly fiery watery icy snowy rainy windy
+cloudy foggy stormy dusty sandy muddy salty sugary spicy smoky ashy rocky stony
+woody leafy grassy flowery fruity milky creamy buttery silky woolly cottony
+leathery glassy golden silvery coppery leaden tinny bloody bony hairy skinny
+fleshy muscly brainy hearty handy heady nosy mouthy toothy chesty leggy veiny
+nervy sweaty teary breathy wordy papery inky roomy beachy hilly seedy plummy
+figgy nutty beany corny wheaty oaty bready cakey peppery herby minty oniony
+orangey lemony peachy endless same next most less much many few just useful
+big hot hard soft bright sly wry grim beautiful
+`.split(/\s+/).filter(Boolean));
+
+// AGENTS maps a verb to its real agent noun ("player", "teacher").
+// Only listed verbs grow one, so "exiler" and "aunter" stay out.
+const AGENTS = {
+  play: "player", teach: "teacher", sing: "singer", run: "runner",
+  write: "writer", read: "reader", lead: "leader", make: "maker",
+  bake: "baker", dance: "dancer", paint: "painter", build: "builder",
+  drive: "driver", ride: "rider", swim: "swimmer", jump: "jumper",
+  hunt: "hunter", fish: "fisher", farm: "farmer", work: "worker",
+  speak: "speaker", listen: "listener", watch: "watcher", help: "helper",
+  love: "lover", hate: "hater", win: "winner", lose: "loser",
+  find: "finder", keep: "keeper", draw: "drawer", buy: "buyer",
+  sell: "seller", tell: "teller", clean: "cleaner", wash: "washer",
+  travel: "traveler", visit: "visitor", act: "actor", edit: "editor",
+  create: "creator", invent: "inventor", direct: "director",
+  produce: "producer", manage: "manager", design: "designer",
+  develop: "developer", program: "programmer", print: "printer",
+  game: "gamer", stream: "streamer", ski: "skier", climb: "climber",
+  hike: "hiker", fly: "flyer", catch: "catcher", throw: "thrower",
+  kick: "kicker", hit: "hitter", strike: "striker", defend: "defender",
+  attack: "attacker", fight: "fighter", box: "boxer", race: "racer",
+  dive: "diver", surf: "surfer", skate: "skater", sail: "sailor",
+  trap: "trapper", dig: "digger", mine: "miner", cut: "cutter",
+  chop: "chopper", drum: "drummer", learn: "learner", serve: "server",
+  wait: "waiter", carry: "carrier", send: "sender", receive: "receiver",
+  fix: "fixer", talk: "talker", call: "caller", save: "saver",
+  rescue: "rescuer", heal: "healer", rule: "ruler", govern: "governor",
+  own: "owner", rent: "renter", trade: "trader", deal: "dealer",
+  bank: "banker", lend: "lender", borrow: "borrower", spell: "speller",
+};
+
+// LY_FORMS maps a noun to the -ly/-y adjective English makes from it
+// ("friend" -> "friendly", "ice" -> "icy"). Only listed nouns grow
+// one, so "violaly" and "debtly" stay out.
+const LY_FORMS = {
+  friend: "friendly", love: "lovely", day: "daily", week: "weekly",
+  month: "monthly", year: "yearly", hour: "hourly", time: "timely",
+  cost: "costly", world: "worldly", man: "manly", king: "kingly",
+  queen: "queenly", ghost: "ghostly", beast: "beastly", coward: "cowardly",
+  saint: "saintly", priest: "priestly", mother: "motherly", father: "fatherly",
+  brother: "brotherly", sister: "sisterly", scholar: "scholarly",
+  order: "orderly", body: "bodily", earth: "earthly", heaven: "heavenly",
+  home: "homely", life: "lively", death: "deathly", fire: "fiery",
+  water: "watery", ice: "icy", snow: "snowy", rain: "rainy", wind: "windy",
+  sun: "sunny", cloud: "cloudy", fog: "foggy", storm: "stormy", dust: "dusty",
+  sand: "sandy", mud: "muddy", salt: "salty", sugar: "sugary", spice: "spicy",
+  smoke: "smoky", ash: "ashy", rock: "rocky", stone: "stony", wood: "woody",
+  leaf: "leafy", grass: "grassy", flower: "flowery", fruit: "fruity",
+  milk: "milky", cream: "creamy", butter: "buttery", silk: "silky",
+  wool: "woolly", cotton: "cottony", leather: "leathery", glass: "glassy",
+  gold: "golden", silver: "silvery", copper: "coppery", lead: "leaden",
+  tin: "tinny", blood: "bloody", bone: "bony", hair: "hairy", skin: "skinny",
+  flesh: "fleshy", muscle: "muscly", brain: "brainy", heart: "hearty",
+  hand: "handy", head: "heady", nose: "nosy", mouth: "mouthy", tooth: "toothy",
+  chest: "chesty", leg: "leggy", vein: "veiny", nerve: "nervy", sweat: "sweaty",
+  tear: "teary", breath: "breathy", word: "wordy", paper: "papery", ink: "inky",
+  room: "roomy", beach: "beachy", hill: "hilly", seed: "seedy", plum: "plummy",
+  fig: "figgy", nut: "nutty", bean: "beany", corn: "corny", wheat: "wheaty",
+  oat: "oaty", bread: "bready", cake: "cakey", pepper: "peppery", herb: "herby",
+  mint: "minty", onion: "oniony", orange: "orangey", lemon: "lemony",
+  peach: "peachy",
+};
+
+// LY_EXCEPTIONS and LY_SKIP keep adverb spelling honest: "truly" and
+// "wholly" are exceptions, and "good" makes no -ly adverb here.
+const LY_EXCEPTIONS = { true: "truly", whole: "wholly", public: "publicly" };
+const LY_SKIP = new Set(`
+good well ill early friendly lovely lively weekly monthly yearly hourly timely
+costly worldly manly kingly queenly ghostly beastly cowardly saintly priestly
+motherly fatherly brotherly sisterly scholarly orderly bodily earthly heavenly
+homely deathly fiery sugary cottony leathery silvery coppery papery daily blue
+only same other very next silver
+`.split(/\s+/).filter(Boolean));
+
+// DOUBLE_FINAL verbs double their final consonant before -ed/-ing
+// even though they are longer than one syllable ("preferring").
+const DOUBLE_FINAL = new Set(`
+prefer refer occur admit permit submit equip regret control quiz whiz begin
+forget upset rebel
+`.split(/\s+/).filter(Boolean));
+
+// growFamily adds the real inflections of one base word to the set.
+// Each family is gated by what the word is: verbs grow -ed/-ing,
+// adjectives grow -ly and (when listed) -er/-est, nouns and verbs
+// grow plurals, and irregular forms come from the maps above. The
+// usual spelling adjustments apply (drop a silent e, double a final
+// consonant after a short vowel, consonant+y -> -ies/-ier/-ily).
 function growFamily(set, word) {
   set.add(word);
+  if (FUNCTION.has(word)) return;
   const last = word[word.length - 1];
   const beforeLast = word[word.length - 2] || "";
   const endsE = last === "e";
   const endsY = last === "y" && !"aeiou".includes(beforeLast);
-  const shortCvc = word.length <= 5 && /[^aeiou][aeiou][^aeiouwxy]$/.test(word);
+  const shortCvc = word.length <= 4 && /[^aeiou][aeiou][^aeiouwxy]$/.test(word);
+  const doubles = shortCvc || DOUBLE_FINAL.has(word);
   const stemE = endsE ? word.slice(0, -1) : word;
-  const stemDouble = shortCvc ? word + last : word;
+  const stemDouble = doubles ? word + last : word;
   const stemY = endsY ? word.slice(0, -1) + "i" : word;
+  const isVerb = VERBS.has(word);
+  const isAdj = ADJECTIVES.has(word);
 
-  if (/(s|x|z|ch|sh)$/.test(word)) set.add(word + "es");
-  else if (endsY) set.add(stemY + "es");
-  else set.add(word + "s");
+  // Plural / third person: irregulars from the map, regular -s/-es
+  // otherwise, and nothing for uncountables or pure adjectives.
+  if (IRREG_PLURAL[word]) {
+    for (const form of IRREG_PLURAL[word]) set.add(form);
+  } else if (!NO_PLURAL.has(word) && !PLURAL_BLOCK.has(word)) {
+    if (/(s|x|z|ch|sh)$/.test(word)) set.add(word + "es");
+    else if (endsY) set.add(stemY + "es");
+    else set.add(word + "s");
+  }
 
-  // Words ending in a vowel other than e ("you", "ski") take no
-  // -ed/-ing family here; comparatives stay with short words, where
-  // English actually forms them.
-  const vowelTail = "aiou".includes(last);
-  if (!vowelTail) {
-    if (endsE) set.add(word + "d");
+  // Verb family: irregular past from the map, regular -ed otherwise,
+  // and -ing with the -ie -> -ying and -c -> -king adjustments.
+  if (isVerb) {
+    if (IRREG_PAST[word]) {
+      for (const form of IRREG_PAST[word]) set.add(form);
+    } else if (last === "c") set.add(word + "ked");
+    else if (endsE) set.add(word + "d");
     else if (endsY) set.add(stemY + "ed");
     else set.add(stemDouble + "ed");
-    set.add((shortCvc ? stemDouble : stemE) + "ing");
-    if (word.length <= 6 && !/(s|x|z|ch|sh)$/.test(word)) {
-      set.add(endsY ? stemY + "er" : (shortCvc ? stemDouble : stemE) + "er");
-      set.add(endsY ? stemY + "est" : (shortCvc ? stemDouble : stemE) + "est");
-    }
+    if (word.endsWith("ie")) set.add(word.slice(0, -2) + "ying");
+    else if (last === "c") set.add(word + "king");
+    else if (/(ee|ye)$/.test(word)) set.add(word + "ing");
+    else set.add((doubles ? stemDouble : stemE) + "ing");
   }
-  set.add(endsY ? stemY + "ly" : word + "ly");
+
+  // Comparative family: irregulars from the map, -er/-est only for
+  // the listed gradable adjectives.
+  if (IRREG_COMPARATIVE[word]) {
+    for (const form of IRREG_COMPARATIVE[word]) set.add(form);
+  } else if (COMPARATIVE.has(word)) {
+    const stem = endsY ? stemY : doubles ? stemDouble : stemE;
+    set.add(stem + "er");
+    set.add(stem + "est");
+  }
+
+  // Agent noun and its plural, only where English has one.
+  if (AGENTS[word]) {
+    set.add(AGENTS[word]);
+    set.add(AGENTS[word] + "s");
+  }
+
+  // Adverb -ly from adjectives, -ly/-y adjectives from listed nouns.
+  if (LY_FORMS[word]) set.add(LY_FORMS[word]);
+  if (isAdj && !LY_SKIP.has(word)) {
+    if (LY_EXCEPTIONS[word]) set.add(LY_EXCEPTIONS[word]);
+    else if (/[^aeiou]le$/.test(word)) set.add(stemE + "y");
+    else if (word.endsWith("ic")) set.add(word + "ally");
+    else if (word.endsWith("ue")) set.add(stemE + "ly");
+    else if (word.endsWith("ll")) set.add(word + "y");
+    else if (endsY) set.add(stemY + "ly");
+    else set.add(word + "ly");
+  }
 }
 
 const WORD_SET = new Set();
 for (const base of BASE_WORDS) growFamily(WORD_SET, base);
+for (const base of EXTRA_BASES) growFamily(WORD_SET, base);
+for (const base of FUNCTION_WORDS) growFamily(WORD_SET, base);
 
 // WORD_LIST is every accepted form, sorted, for the grid solver to walk.
 export const WORD_LIST = [...WORD_SET].sort();
